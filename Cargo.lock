@@ -7309,6 +7309,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "aws-lc-rs",
  "flate2",
  "gpui",
  "gpui_platform",
@@ -7316,6 +7317,8 @@ dependencies = [
  "image",
  "md5",
  "reqwest",
+ "rustix",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

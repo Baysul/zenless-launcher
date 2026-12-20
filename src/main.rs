@@ -6,6 +6,7 @@ mod install;
 mod launch;
 mod manage;
 mod proton;
+mod self_update;
 mod text_input;
 mod transfer;
 mod ui;
@@ -60,6 +61,9 @@ enum Action {
     ToggleDx12,
     ToggleArtwork,
     ToggleAnimation,
+    ToggleAutoUpdate,
+    CheckLauncher,
+    InstallLauncher,
     /// Add the variable typed in the environment field.
     AddEnv,
     /// Remove the environment variable at this position (in name order).
@@ -87,6 +91,7 @@ gpui::actions!(zenless_launcher, [TabNext, TabPrevious]);
 struct Launcher {
     focus: gpui::FocusHandle,
     artwork: artwork::Artwork,
+    update: self_update::State,
     config: Settings,
     page: Page,
     transfer: Option<Transfer>,
@@ -162,6 +167,7 @@ impl Launcher {
         let mut launcher = Self {
             focus: cx.focus_handle(),
             artwork: artwork::Artwork::default(),
+            update: self_update::State::Idle,
             config,
             page: if note.is_empty() {
                 Page::Home
@@ -197,6 +203,9 @@ impl Launcher {
         launcher.rescan(cx);
         launcher.refresh_xxmi();
         launcher.load_artwork(cx);
+        if launcher.config.launcher.auto_update && launcher.page == Page::Home {
+            launcher.check_launcher(cx);
+        }
         launcher
     }
 
@@ -685,6 +694,9 @@ impl Launcher {
             }
             Action::SetupZzmi => self.ensure_zzmi(cx),
             Action::ToggleArtwork | Action::ToggleAnimation => self.launcher_option(a, cx),
+            Action::CheckLauncher => self.check_launcher(cx),
+            Action::InstallLauncher => self.install_launcher(cx),
+            Action::ToggleAutoUpdate => self.toggle_auto_update(cx),
             Action::ToggleShaderCache
             | Action::ToggleDx12
             | Action::AddEnv

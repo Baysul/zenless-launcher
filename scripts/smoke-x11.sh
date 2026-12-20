@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/config/zenless-launcher" "$tmp/cache" "$tmp/runtime"
 chmod 700 "$tmp/runtime"
-printf '{"game_dir":"%s/does-not-exist","launcher":{"refresh_artwork":false}}\n' "$tmp" > "$tmp/config/zenless-launcher/settings.json"
+printf '{"game_dir":"%s/does-not-exist","launcher":{"refresh_artwork":false,"auto_update":false}}\n' "$tmp" > "$tmp/config/zenless-launcher/settings.json"
 env -u WAYLAND_DISPLAY HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_RUNTIME_DIR="$tmp/runtime" \
     xvfb-run -a -s "-screen 0 1000x800x24" dbus-run-session -- sh -eu -c '
     "$1" >"$2/run.log" 2>&1 &

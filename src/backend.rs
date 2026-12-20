@@ -37,6 +37,7 @@ pub struct Settings {
 pub struct LauncherSettings {
     pub refresh_artwork: bool,
     pub animate_artwork: bool,
+    pub auto_update: bool,
 }
 
 impl Default for LauncherSettings {
@@ -44,6 +45,7 @@ impl Default for LauncherSettings {
         Self {
             refresh_artwork: true,
             animate_artwork: true,
+            auto_update: true,
         }
     }
 }

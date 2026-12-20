@@ -4,7 +4,7 @@ use crate::{
     catalog::{self, Manager},
     install::{Progress, Stage},
     manage::{Job, JobKind},
-    proton,
+    proton, self_update,
     transfer::Transfer,
 };
 use gpui::{
@@ -475,6 +475,13 @@ impl Launcher {
             })
             .block_mouse_except_scroll();
         if home && self.free() {
+            if let self_update::State::Installed(version) = &self.update {
+                tools = tools.child(
+                    small(format!("Reopen for v{version}"))
+                        .px_2()
+                        .text_color(rgb(YELLOW)),
+                );
+            }
             tools = tools.child(
                 button(
                     "general",
@@ -561,9 +568,62 @@ impl Launcher {
                     "animate-art", "Animate splash art",
                     "Play silent backgrounds on Home when the window is active.",
                     config.launcher.animate_artwork, Action::ToggleAnimation, cx,
-                ))}
+                ))
+                .child(rule())
+                .child(self.launcher_updates(cx))}
         };
         body
+    }
+
+    fn launcher_updates(&self, cx: &mut Context<Self>) -> Div {
+        use self_update::State;
+        let version = concat!("Zenless launcher v", env!("CARGO_PKG_VERSION"));
+        let mut section = column().gap(r(0.55));
+        if !self_update::configured() {
+            return section
+                .child(heading(version))
+                .child(small("This build has no launcher update feed."));
+        }
+        let (message, action) = match &self.update {
+            State::Idle => (String::new(), Some(("Check now", Action::CheckLauncher))),
+            State::Checking => ("Checking for updates…".into(), None),
+            State::Current => (
+                "Up to date.".into(),
+                Some(("Check now", Action::CheckLauncher)),
+            ),
+            State::Available(release) => (
+                format!("Version {} is available.", release.version),
+                Some(("Install", Action::InstallLauncher)),
+            ),
+            State::Installing => ("Downloading and verifying the launcher…".into(), None),
+            State::Installed(v) => (format!("Reopen the launcher to use v{v}."), None),
+            State::Failed(error) => (
+                format!("Update failed. {error}"),
+                Some(("Retry", Action::CheckLauncher)),
+            ),
+        };
+        let mut title = row().child(heading(version));
+        if let Some((text, action)) = action {
+            title = title.child(
+                pill("launcher-update", text, action, cx)
+                    .border_1()
+                    .border_color(rgb(EDGE))
+                    .child(text),
+            );
+        }
+        section = section.child(title);
+        if !message.is_empty() {
+            section = section.child(
+                small(message).when(matches!(self.update, State::Failed(_)), |s| {
+                    s.text_color(rgb(ALERT))
+                }),
+            );
+        }
+        section.child(setting_switch(
+            "auto-update", "Update launcher automatically",
+            "Install signed releases at startup. Changes take effect the next time you open the launcher.",
+            self.config.launcher.auto_update, Action::ToggleAutoUpdate, cx,
+        ))
     }
 
     /// How the game is started: Direct3D 12, launch arguments and environment variables.

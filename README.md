@@ -127,6 +127,45 @@ Selections are saved immediately in `$XDG_CONFIG_HOME/zenless-launcher/settings.
 before each ZZMI launch and whenever these settings change. It is backed up once before
 the first change.
 
+## Launcher updates
+
+The bottom of **Launcher settings** shows the running version. Ordinary Cargo builds
+have no release feed and never replace themselves. Portable builds packaged with a
+feed check for newer stable launcher versions at startup by default. Turn off
+**Update launcher automatically** to use **Check now** and **Install** manually.
+
+The launcher checks an Ed25519 signature over the release manifest, then verifies
+the target, version, byte count and SHA-256 digest. It stages the executable beside
+the running one and replaces it with a single rename. Reopen the launcher to run the
+new version. The launcher must belong to your user and be in a writable folder.
+This operation is separate from game updates and leaves the game and settings alone.
+
+### Packaging a self-updating build
+
+Use an x86-64 GNU/Linux build machine with Bash, OpenSSL 3 or newer and jq. Choose
+a stable public HTTPS directory for the release files, such as a GitHub repository's
+`releases/latest/download/` URL. Keep the signing key private, outside the checkout,
+and backed up. Generate it only once.
+
+```sh
+mkdir -p -m 700 "$HOME/.config/zenless-signing"
+openssl genpkey -algorithm Ed25519 -out "$HOME/.config/zenless-signing/release.pem"
+```
+
+Set the stable version in [Cargo.toml](Cargo.toml), update [Cargo.lock](Cargo.lock)
+with `cargo check`, and package each release with the same URL and key.
+
+```sh
+./scripts/package-release.sh https://example.org/zenless/latest/ "$HOME/.config/zenless-signing/release.pem"
+```
+
+The [packaging script](scripts/package-release.sh) embeds the URL and public key,
+then writes the executable, JSON manifest and detached signature into
+`target/dist/<version>/`. Publish all three together with their filenames unchanged.
+The script does not upload anything. For the first install, copy the packaged
+executable to a user-writable location such as `~/.local/bin/zenless-launcher` and
+ensure it is executable. Subsequent releases need a higher version number.
+
 ## Verification
 
 ```sh
