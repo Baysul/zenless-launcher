@@ -1,5 +1,6 @@
-//! Signed updates for portable launcher builds. The release origin and trust key
-//! are part of the binary, never taken from settings or the downloaded manifest.
+//! Signed updates for portable launcher builds, published as GitHub Releases. The
+//! repository and trust key are part of the binary, never taken from settings or
+//! from anything downloaded.
 use crate::{Launcher, catalog};
 use anyhow::{Context as _, Result, ensure};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
@@ -14,7 +15,11 @@ use std::{
     time::Duration,
 };
 
-const BASE: Option<&str> = option_env!("ZENLESS_UPDATE_URL");
+/// `owner/name` of the GitHub repository whose releases this build installs.
+const REPO: &str = match option_env!("ZENLESS_UPDATE_REPO") {
+    Some(repo) => repo,
+    None => "Baysul/zenless-launcher",
+};
 const KEY: Option<&str> = option_env!("ZENLESS_UPDATE_KEY");
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const MAX_SIZE: u64 = 256 << 20;
@@ -24,8 +29,7 @@ pub fn configured() -> bool {
         target_os = "linux",
         target_arch = "x86_64",
         target_env = "gnu"
-    )) && BASE.is_some()
-        && KEY.is_some()
+    )) && KEY.is_some()
 }
 
 #[derive(Deserialize)]
@@ -46,23 +50,56 @@ pub enum State {
     Failed(String),
 }
 
-fn url(name: &str) -> Result<String> {
-    let base = BASE
-        .context("No launcher release feed")?
-        .trim_end_matches('/');
+/// The tag of the newest stable release. GitHub redirects `/releases/latest` to it,
+/// which avoids the API and its low anonymous rate limit.
+fn latest_tag() -> Result<String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("zenless-launcher/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(20))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let response = client
+        .head(format!("https://github.com/{REPO}/releases/latest"))
+        .send()
+        .context("Could not reach GitHub.")?;
     ensure!(
-        base.starts_with("https://"),
-        "Expected an HTTPS release feed"
+        response.status().is_redirection(),
+        "GitHub did not answer with the latest release ({}).",
+        response.status()
     );
-    Ok(format!("{base}/{name}"))
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|l| l.to_str().ok())
+        .unwrap_or_default();
+    // With no stable release yet, GitHub redirects to the release list instead.
+    let tag = location
+        .rsplit_once("/releases/tag/")
+        .map(|(_, tag)| tag)
+        .context("No launcher release is published yet.")?;
+    ensure!(
+        !tag.is_empty()
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "Unexpected release tag."
+    );
+    Ok(tag.to_owned())
+}
+
+fn url(tag: &str, name: &str) -> String {
+    format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
 }
 
 fn check() -> Result<Option<Release>> {
+    let tag = latest_tag()?;
     let client = catalog::client(Duration::from_secs(20))?;
     let fetch = |name: &str, limit: u64| -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         client
-            .get(url(name)?)
+            .get(url(&tag, name))
             .send()?
             .error_for_status()?
             .take(limit + 1)
@@ -71,7 +108,8 @@ fn check() -> Result<Option<Release>> {
         Ok(bytes)
     };
     let name = format!("zenless-launcher-{TARGET}.json");
-    let manifest = fetch(&name, 4096).context("Could not fetch launcher release details.")?;
+    let manifest = fetch(&name, 4096)
+        .with_context(|| format!("Release {tag} has no launcher build for this computer."))?;
     let sig =
         fetch(&format!("{name}.sig"), 64).context("Could not fetch the release signature.")?;
     let key = hex::decode(KEY.context("Missing release key")?)?;
@@ -82,6 +120,7 @@ fn check() -> Result<Option<Release>> {
     let version = Version::parse(&release.version)?;
     ensure!(
         release.target == TARGET
+            && tag == format!("v{}", release.version)
             && version.pre.is_empty()
             && version.build.is_empty()
             && (1..=MAX_SIZE).contains(&release.size)
@@ -109,7 +148,7 @@ fn install(release: &Release) -> Result<()> {
         tempfile::NamedTempFile::new_in(dir).context("The launcher folder is not writable.")?;
     let name = format!("zenless-launcher-{}-{TARGET}", release.version);
     let mut response = catalog::client(Duration::from_secs(180))?
-        .get(url(&name)?)
+        .get(url(&format!("v{}", release.version), &name))
         .send()?
         .error_for_status()?
         .take(release.size + 1);

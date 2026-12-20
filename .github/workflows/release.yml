@@ -1,0 +1,91 @@
+# Pushing a v* tag builds a signed, self-updating launcher and publishes it as a GitHub
+# release. Running launchers install it from there. A manual run builds and signs the
+# same files and keeps them as a workflow artifact.
+#
+# Needs the repository secret ZENLESS_SIGNING_KEY: the Ed25519 private key (PEM) whose
+# public key is built into every released launcher. Always sign with the same key.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Cargo.toml finds the updater at ../zenless-updater. Bump the commit to update it.
+  UPDATER_REPO: Baysul/zenless-updater
+  UPDATER_REF: 961c0623a22d5c091a7b09d850bd77e75ad60b9e
+
+jobs:
+  build:
+    name: build linux-x86_64
+    # An older runner than the updater uses, so the binary also runs with glibc 2.39.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zenless-launcher
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPDATER_REPO }}
+          ref: ${{ env.UPDATER_REF }}
+          path: zenless-updater
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: zenless-launcher
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
+      - name: Install GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq pkg-config liblzma-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rust-src-dir: zenless-launcher
+          cache-workspaces: zenless-launcher
+          rustflags: ''
+      - name: Build and sign
+        working-directory: zenless-launcher
+        env:
+          SIGNING_KEY: ${{ secrets.ZENLESS_SIGNING_KEY }}
+          ZENLESS_UPDATE_REPO: ${{ github.repository }}
+        run: |
+          test -n "$SIGNING_KEY" || { echo "::error::Add the ZENLESS_SIGNING_KEY secret."; exit 1; }
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          ./scripts/package-release.sh "$key"
+          mkdir ../dist
+          cp target/dist/*/* ../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # Creates the release for the pushed tag (or updates it, if one exists). Launchers
+      # only install the newest non-prerelease, so mark test releases as prereleases.
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

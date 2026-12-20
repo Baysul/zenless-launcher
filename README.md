@@ -129,42 +129,56 @@ the first change.
 
 ## Launcher updates
 
-The bottom of **Launcher settings** shows the running version. Ordinary Cargo builds
-have no release feed and never replace themselves. Portable builds packaged with a
-feed check for newer stable launcher versions at startup by default. Turn off
-**Update launcher automatically** to use **Check now** and **Install** manually.
+The bottom of **Launcher settings** shows the running version. Release builds install
+new versions from this repository's [GitHub Releases](https://github.com/Baysul/zenless-launcher/releases).
+They check at startup by default. Turn off **Update launcher automatically** to use
+**Check now** and **Install** manually. Ordinary Cargo builds have no release key and
+never replace themselves.
 
-The launcher checks an Ed25519 signature over the release manifest, then verifies
-the target, version, byte count and SHA-256 digest. It stages the executable beside
-the running one and replaces it with a single rename. Reopen the launcher to run the
-new version. The launcher must belong to your user and be in a writable folder.
-This operation is separate from game updates and leaves the game and settings alone.
+The launcher asks GitHub for the newest stable release and downloads the signed manifest
+for that tag. It checks the Ed25519 signature over the manifest, then verifies the
+target, version, byte count and SHA-256 digest of the executable. Prereleases and
+drafts are ignored. It stages the executable beside the running one and replaces it
+with a single rename. Reopen the launcher to run the new version. The launcher must
+belong to your user and be in a writable folder. This is separate from game updates
+and leaves the game and settings alone.
 
-### Packaging a self-updating build
+### Publishing a release
 
-Use an x86-64 GNU/Linux build machine with Bash, OpenSSL 3 or newer and jq. Choose
-a stable public HTTPS directory for the release files, such as a GitHub repository's
-`releases/latest/download/` URL. Keep the signing key private, outside the checkout,
-and backed up. Generate it only once.
+[The release workflow](.github/workflows/release.yml) builds, signs and publishes a
+release whenever a `v*` tag is pushed. It needs the Ed25519 signing key once, as the
+repository secret `ZENLESS_SIGNING_KEY`. Generate the key only once, keep a private
+backup outside the checkout, and never replace it: released launchers only trust the
+key they were built with.
 
 ```sh
 mkdir -p -m 700 "$HOME/.config/zenless-signing"
 openssl genpkey -algorithm Ed25519 -out "$HOME/.config/zenless-signing/release.pem"
+gh secret set ZENLESS_SIGNING_KEY < "$HOME/.config/zenless-signing/release.pem"
 ```
 
-Set the stable version in [Cargo.toml](Cargo.toml), update [Cargo.lock](Cargo.lock)
-with `cargo check`, and package each release with the same URL and key.
+To release, raise the version in [Cargo.toml](Cargo.toml), run `cargo check` to update
+[Cargo.lock](Cargo.lock), commit, then tag and push. The tag must match the version.
 
 ```sh
-./scripts/package-release.sh https://example.org/zenless/latest/ "$HOME/.config/zenless-signing/release.pem"
+git tag v0.2.0
+git push origin main v0.2.0
 ```
 
-The [packaging script](scripts/package-release.sh) embeds the URL and public key,
-then writes the executable, JSON manifest and detached signature into
-`target/dist/<version>/`. Publish all three together with their filenames unchanged.
-The script does not upload anything. For the first install, copy the packaged
+The workflow builds against the [updater](https://github.com/Baysul/zenless-updater)
+commit named by `UPDATER_REF` in the workflow, so bump it when the launcher needs newer
+updater changes. A release's files are the executable, the JSON manifest and its
+detached signature. Keep their names unchanged. For a first install, download the
 executable to a user-writable location such as `~/.local/bin/zenless-launcher` and
-ensure it is executable. Subsequent releases need a higher version number.
+make it executable.
+
+[The packaging script](scripts/package-release.sh) builds and signs the same files
+locally into `target/dist/<version>/` without uploading anything. It updates from
+`ZENLESS_UPDATE_REPO` (`owner/name`, by default `Baysul/zenless-launcher`).
+
+```sh
+./scripts/package-release.sh "$HOME/.config/zenless-signing/release.pem"
+```
 
 ## Verification
 

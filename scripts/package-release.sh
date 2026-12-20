@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Build and sign a portable Linux release. Nothing is uploaded by this script.
+# Build and sign a self-updating Linux release for GitHub Releases. Nothing is uploaded.
+# The build installs updates from ZENLESS_UPDATE_REPO (owner/name), by default
+# Baysul/zenless-launcher.
 set -euo pipefail
-if [[ $# != 2 || $1 != https://* || ! -f $2 ]]; then
-    echo "Usage: $0 https://host/path/to/releases/ /path/to/ed25519-private.pem" >&2
+if [[ $# != 1 || ! -f $1 ]]; then
+    echo "Usage: $0 /path/to/ed25519-private.pem" >&2
     exit 2
 fi
-key=$(realpath "$2")
+key=$(realpath "$1")
 cd "$(dirname "$0")/.."
+repo=${ZENLESS_UPDATE_REPO:-Baysul/zenless-launcher}
+if [[ ! $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "ZENLESS_UPDATE_REPO must look like owner/name." >&2
+    exit 1
+fi
 target=x86_64-unknown-linux-gnu
 if [[ $(rustc -vV | sed -n 's/^host: //p') != "$target" ]]; then
     echo "Build this package on $target." >&2
@@ -19,7 +26,7 @@ if [[ ! $der =~ ^302a300506032b6570032100([0-9a-f]{64})$ ]]; then
     exit 1
 fi
 export ZENLESS_UPDATE_KEY="${BASH_REMATCH[1]}"
-export ZENLESS_UPDATE_URL="${1%/}"
+export ZENLESS_UPDATE_REPO="$repo"
 metadata=$(cargo metadata --format-version 1 --no-deps --locked)
 version=$(jq -er '.packages[] | select(.name=="zenless-launcher") | .version' <<< "$metadata")
 if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -38,4 +45,4 @@ jq -n --arg version "$version" --arg target "$target" --argjson size "$(stat -c 
     --arg sha256 "$(sha256sum "$artifact" | cut -d' ' -f1)" \
     '{version:$version,target:$target,size:$size,sha256:$sha256}' > "$manifest"
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$manifest" -out "$manifest.sig"
-echo "Signed release files in $out"
+echo "Signed v$version for $repo in $out"

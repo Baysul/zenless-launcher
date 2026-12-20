@@ -582,7 +582,7 @@ impl Launcher {
         if !self_update::configured() {
             return section
                 .child(heading(version))
-                .child(small("This build has no launcher update feed."));
+                .child(small("Only release builds from GitHub update themselves."));
         }
         let (message, action) = match &self.update {
             State::Idle => (String::new(), Some(("Check now", Action::CheckLauncher))),
