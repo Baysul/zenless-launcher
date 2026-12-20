@@ -550,7 +550,18 @@ impl Launcher {
                 .when(config.official_shortcut.is_some(), |s| s.child(button("official", "Open official launcher", Action::Official, cx).py_2().child("Open official launcher")))
                 .child(label("Play uses the official shortcut until you choose a Proton executable or enable ZZMI."))
                 .child(rule())
-                .child(self.game_options(cx))}
+                .child(self.game_options(cx))
+                .child(rule())
+                .child(setting_switch(
+                    "refresh-art", "Update splash art",
+                    self.artwork.message.unwrap_or("Check HoYoPlay for new Zenless Zone Zero artwork at startup."),
+                    config.launcher.refresh_artwork, Action::ToggleArtwork, cx,
+                ))
+                .child(setting_switch(
+                    "animate-art", "Animate splash art",
+                    "Play silent backgrounds on Home when the window is active.",
+                    config.launcher.animate_artwork, Action::ToggleAnimation, cx,
+                ))}
         };
         body
     }
@@ -1432,6 +1443,13 @@ fn back(cx: &mut Context<Launcher>) -> Stateful<Div> {
         .child("Back")
 }
 
+fn embedded_poster() -> AnyElement {
+    img("splash.webp")
+        .size_full()
+        .object_fit(ObjectFit::Cover)
+        .into_any_element()
+}
+
 fn backdrop(home: bool, proton: bool) -> Div {
     let overlay = div().absolute().left_0().top_0().bottom_0();
     if proton {
@@ -1461,6 +1479,7 @@ impl Render for Launcher {
         let home =
             self.page == Page::Home || (self.page == Page::Status && self.transfer.is_some());
         let proton = self.page == Page::Proton;
+        let (splash, animate) = self.splash(w, cx);
         let body = if home {
             self.home(cx)
         } else if self.page == Page::Status {
@@ -1483,10 +1502,19 @@ impl Render for Launcher {
             .font_family("Inter")
             .text_size(r(1.))
             .child(
-                img("splash.webp")
+                img(splash)
                     .absolute()
                     .size_full()
-                    .object_fit(ObjectFit::Cover),
+                    .object_fit(ObjectFit::Cover)
+                    .with_loading(embedded_poster)
+                    .with_fallback(embedded_poster)
+                    .map(|image| {
+                        if animate {
+                            image.id("animated-splash").into_any_element()
+                        } else {
+                            image.into_any_element()
+                        }
+                    }),
             )
             .child(backdrop(home, proton))
             .child(

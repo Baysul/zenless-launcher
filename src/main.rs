@@ -1,4 +1,5 @@
 //! Optional native Linux frontend. The existing updater remains the sole writer of game files.
+mod artwork;
 mod backend;
 mod catalog;
 mod install;
@@ -57,6 +58,8 @@ enum Action {
     ToggleZzmi,
     ToggleShaderCache,
     ToggleDx12,
+    ToggleArtwork,
+    ToggleAnimation,
     /// Add the variable typed in the environment field.
     AddEnv,
     /// Remove the environment variable at this position (in name order).
@@ -83,6 +86,7 @@ gpui::actions!(zenless_launcher, [TabNext, TabPrevious]);
 
 struct Launcher {
     focus: gpui::FocusHandle,
+    artwork: artwork::Artwork,
     config: Settings,
     page: Page,
     transfer: Option<Transfer>,
@@ -157,6 +161,7 @@ impl Launcher {
         ];
         let mut launcher = Self {
             focus: cx.focus_handle(),
+            artwork: artwork::Artwork::default(),
             config,
             page: if note.is_empty() {
                 Page::Home
@@ -191,6 +196,7 @@ impl Launcher {
         };
         launcher.rescan(cx);
         launcher.refresh_xxmi();
+        launcher.load_artwork(cx);
         launcher
     }
 
@@ -678,6 +684,7 @@ impl Launcher {
                 cx.notify();
             }
             Action::SetupZzmi => self.ensure_zzmi(cx),
+            Action::ToggleArtwork | Action::ToggleAnimation => self.launcher_option(a, cx),
             Action::ToggleShaderCache
             | Action::ToggleDx12
             | Action::AddEnv
@@ -693,6 +700,19 @@ impl Launcher {
 }
 
 impl Launcher {
+    fn launcher_option(&mut self, a: Action, cx: &mut Context<Self>) {
+        let mut next = self.config.clone();
+        match a {
+            Action::ToggleArtwork => next.launcher.refresh_artwork = !next.launcher.refresh_artwork,
+            Action::ToggleAnimation => {
+                next.launcher.animate_artwork = !next.launcher.animate_artwork;
+            }
+            _ => return,
+        }
+        self.save_settings(next, cx);
+        self.load_artwork(cx);
+    }
+
     fn game_option(&mut self, a: Action, cx: &mut Context<Self>) {
         match a {
             Action::ToggleShaderCache => {
@@ -857,6 +877,12 @@ fn open_main_window(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| {
         let view = cx.new(Launcher::new);
+        view.update(cx, |_, cx| {
+            cx.observe_window_activation(window, Launcher::update_playback)
+                .detach();
+            cx.observe_window_visibility(window, |this, _, w, cx| this.update_playback(w, cx))
+                .detach();
+        });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         let weak = view.downgrade();

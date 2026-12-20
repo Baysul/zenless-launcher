@@ -142,6 +142,17 @@ ImageMagick and Tesseract it checks that a keyboard-driven Check renders the loc
 
 ## Artwork
 
+At startup the launcher checks the [Global HoYoPlay feed](https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo?launcher_id=VYTpXlbWo8&language=en-us&game_id=U5hbdsT9W7)
+for the first Zenless Zone Zero background and its matching video. It reuses unchanged
+files in `$XDG_CACHE_HOME/zenless-launcher/artwork` (normally under `~/.cache`). Offline,
+it shows the cached art or the bundled poster. Disable **Update splash art** in Launcher
+settings to keep the last cached artwork without contacting HoYoPlay.
+
+**Animate splash art** is on by default. Install `ffmpeg` on your PATH for silent WebM
+playback. The launcher uses a still when video playback is unavailable and stops the
+decoder when Home loses focus, the window is hidden, or you leave Home, including
+during play. Turn off animation for a static background without downloading new videos.
+
 The embedded [Sunbringer splash](https://fastcdn.hoyoverse.com/static-resource-v2/2026/11/30/f4d339e8f6fe9f94d123abb5ebef49d1_1654432811875979207.webp)
 and [game logo](https://fastcdn.hoyoverse.com/static-resource-v2/2026/08/27/bff581f351afa68d3214ba944a2799fb_7331525214348548003.png)
 are HoYoverse assets. They are separate from the MIT-licensed launcher code.

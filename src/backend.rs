@@ -29,6 +29,23 @@ pub struct Settings {
     pub dx12: bool,
     pub launch_args: Vec<String>,
     pub environment: std::collections::BTreeMap<String, String>,
+    pub launcher: LauncherSettings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    pub refresh_artwork: bool,
+    pub animate_artwork: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            refresh_artwork: true,
+            animate_artwork: true,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -45,6 +62,7 @@ impl Default for Settings {
             dx12: false,
             launch_args: Vec::new(),
             environment: std::collections::BTreeMap::new(),
+            launcher: LauncherSettings::default(),
         }
     }
 }
