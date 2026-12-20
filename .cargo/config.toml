@@ -1,0 +1,4 @@
+[env]
+# Prefer the version bundled with the updater's locked TLS dependency. Some
+# distributions rename the system library, which can break final linking.
+AWS_LC_SYS_USE_SYSTEM = { value = "0", force = false }

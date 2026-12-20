@@ -1,0 +1,38 @@
+[package]
+name = "zenless-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "A native GPUI frontend for zenless-updater"
+
+[dependencies]
+zenless-updater = { path = "../zenless-updater" }
+anyhow = "1"
+async-channel = "2"
+flate2 = "1.1.11"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+# Same client the updater already links; only used for the Proton download catalog.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
+tar = "0.4.46"
+tempfile = "3.27.0"
+# Grapheme-aware cursor movement in text fields (already used by GPUI).
+unicode-segmentation = "1.14.0"
+xz2 = "0.1.7"
+# XXMI Launcher ships as a zip. Deflate only, through the flate2 backend already in use.
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,294 @@
+diff --git a/src/api.rs b/src/api.rs
+index 40eed60..9e90c1a 100644
+--- a/src/api.rs
++++ b/src/api.rs
+@@ -186,7 +186,7 @@ impl Api {
+         let _memory = resources.transfer_memory(chunk, download.compression == 1)?;
+         let mut last = None;
+         for _ in 0..3 {
+-            cancelled()?;
++            crate::context::RunContext::current().cancel.checkpoint()?;
+             let result = (|| -> Result<()> {
+                 let _network = resources.network()?;
+                 let response = self.client.get(url.clone()).send()?.error_for_status()?;
+diff --git a/src/context.rs b/src/context.rs
+index 6e3bbb5..3d11559 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -4,23 +4,112 @@ use anyhow::{Result, ensure};
+ use std::{
+     cell::RefCell,
+     sync::{
+-        Arc,
++        Arc, Condvar, Mutex, MutexGuard,
+         atomic::{AtomicBool, Ordering},
+     },
+ };
+ 
+-/// Cooperative, one-shot cancellation for one updater invocation.
++/// Verified compressed network bytes during staging. The estimate can change
++/// when a local chunk becomes available or fails its integrity check.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct DownloadProgress {
++    pub downloaded: u64,
++    pub total: u64,
++    pub paused: bool,
++}
++
++#[derive(Default, Debug)]
++struct Control {
++    cancelled: AtomicBool,
++    transfer: Mutex<Option<DownloadProgress>>,
++    wake: Condvar,
++}
++
++/// Cooperative, one-shot control for one updater invocation.
+ #[derive(Clone, Debug, Default)]
+-pub struct Cancellation(Arc<AtomicBool>);
++pub struct Cancellation(Arc<Control>);
+ 
+ impl Cancellation {
+     pub fn cancel(&self) {
+-        self.0.store(true, Ordering::Relaxed);
++        self.0.cancelled.store(true, Ordering::Relaxed);
++        // Pair with the waiter's mutex so it cannot miss the notification.
++        let _ = self.set_paused(false);
++    }
++
++    fn state(&self) -> MutexGuard<'_, Option<DownloadProgress>> {
++        self.0
++            .transfer
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    /// Present only while chunks are being staged, never during file replacement.
++    #[must_use]
++    pub fn download(&self) -> Option<DownloadProgress> {
++        *self.state()
++    }
++
++    /// Stop admitting chunks, or resume. In-flight requests may finish.
++    /// Returns false outside the staging phase or after cancellation.
++    #[must_use]
++    pub fn set_paused(&self, paused: bool) -> bool {
++        let mut state = self.state();
++        let Some(transfer) = state.as_mut() else {
++            return false;
++        };
++        let active = !self.0.cancelled.load(Ordering::Relaxed);
++        transfer.paused = paused && active;
++        if !transfer.paused {
++            self.0.wake.notify_all();
++        }
++        active
++    }
++
++    fn ready(&self) -> MutexGuard<'_, Option<DownloadProgress>> {
++        self.0
++            .wake
++            .wait_while(self.state(), |p| p.is_some_and(|p| p.paused))
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    pub(crate) fn checkpoint(&self) -> Result<()> {
++        drop(self.ready());
++        self.check()
++    }
++
++    pub(crate) fn staging<T>(&self, total: u64, work: impl FnOnce() -> Result<T>) -> Result<T> {
++        *self.state() = Some(DownloadProgress {
++            total,
++            ..Default::default()
++        });
++        let result = work();
++        // Atomically leave the pausable phase, including when Pause raced
++        // the final chunk. Never commit files while a pause is acknowledged.
++        let mut state = if result.is_ok() {
++            self.ready()
++        } else {
++            self.state()
++        };
++        *state = None;
++        self.check()?;
++        result
++    }
++
++    pub(crate) fn completed(&self, size: u64, planned: bool, fetched: bool) {
++        if let Some(p) = self.state().as_mut() {
++            if planned {
++                p.total = p.total.saturating_sub(size);
++            }
++            if fetched {
++                p.total = p.total.saturating_add(size);
++                p.downloaded = p.downloaded.saturating_add(size);
++            }
++        }
+     }
+ 
+     fn check(&self) -> Result<()> {
+         ensure!(
+-            !self.0.load(Ordering::Relaxed),
++            !self.0.cancelled.load(Ordering::Relaxed),
+             "Interrupted; rerun the command to resume staged downloads"
+         );
+         Ok(())
+diff --git a/src/lib.rs b/src/lib.rs
+index 73c708d..943ea45 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -18,7 +18,7 @@ mod transfer;
+ mod updater;
+ 
+ use anyhow::{Context, Result, bail, ensure};
+-pub use context::Cancellation;
++pub use context::{Cancellation, DownloadProgress};
+ use context::{RunContext, cancelled};
+ use serde::Serialize;
+ use std::{
+diff --git a/src/tests.rs b/src/tests.rs
+index 9a81e4a..c0eef45 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -158,3 +158,49 @@ fn report_keeps_the_cli_json_schema() {
+     assert_eq!(value.as_object().unwrap().len(), fields.len());
+     assert!(fields.iter().all(|name| value.get(name).is_some()));
+ }
++
++#[test]
++fn pause_holds_the_commit_boundary_and_cancel_wakes_workers() {
++    use std::{sync::mpsc, thread, time::Duration};
++    for cancel in [false, true] {
++        let control = Cancellation::default();
++        assert!(!control.set_paused(true));
++        let task = control.clone();
++        let (tx, rx) = mpsc::channel();
++        let worker = thread::spawn(move || {
++            let result = task.staging(100, || {
++                task.completed(65, true, true);
++                task.completed(10, true, false);
++                task.completed(5, false, true);
++                assert!(task.set_paused(true));
++                tx.send(None).unwrap();
++                if cancel {
++                    task.checkpoint()?;
++                }
++                Ok(())
++            });
++            tx.send(Some(result.is_ok())).unwrap();
++        });
++        assert_eq!(rx.recv().unwrap(), None);
++        assert_eq!(
++            control.download(),
++            Some(DownloadProgress {
++                downloaded: 70,
++                total: 95,
++                paused: true
++            })
++        );
++        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err());
++        if cancel {
++            control.cancel();
++        } else {
++            assert!(control.set_paused(false));
++        }
++        assert_eq!(
++            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
++            Some(!cancel)
++        );
++        worker.join().unwrap();
++        assert!(control.download().is_none());
++    }
++}
+diff --git a/src/updater.rs b/src/updater.rs
+index 72bb252..6add664 100644
+--- a/src/updater.rs
++++ b/src/updater.rs
+@@ -591,14 +591,15 @@ fn prepare_stage<'a>(root: &Path, entry: &'a Entry, plan: &'a FilePlan) -> Resul
+     })
+ }
+ 
++// Returns true only when a verified chunk actually came from the network.
+ fn stage_chunk(
+     api: &Api,
+     file: &StagedFile<'_>,
+     index: usize,
+     resources: &Resources,
+     buffer: &mut [u8],
+-) -> Result<()> {
+-    cancelled()?;
++) -> Result<bool> {
++    crate::context::RunContext::current().cancel.checkpoint()?;
+     let chunk = &file.entry.asset.chunks[index];
+     let planned = &file.plan.chunks[index];
+     let check_stage = match file.contents {
+@@ -618,7 +619,7 @@ fn stage_chunk(
+             &chunk.hash,
+             buffer,
+         )? {
+-            return Ok(());
++            return Ok(false);
+         }
+     }
+     if let Some(source) = &file.source
+@@ -639,10 +640,11 @@ fn stage_chunk(
+                     buffer,
+                 )?)
+         {
+-            return Ok(());
++            return Ok(false);
+         }
+     }
+-    api.stream_chunk(&file.entry.download, chunk, &file.stage, resources, buffer)
++    api.stream_chunk(&file.entry.download, chunk, &file.stage, resources, buffer)?;
++    Ok(true)
+ }
+ 
+ fn finish_stage(file: &StagedFile<'_>, resources: &Resources) -> Result<FileIdentity> {
+@@ -706,13 +708,20 @@ fn stage_all(
+                 .try_for_each_init(
+                     || vec![0u8; CHUNK_BUFFER],
+                     |buffer, (file, index)| {
+-                        stage_chunk(api, file, index, &resources, buffer).with_context(|| {
+-                            format!(
+-                                "Staging {} chunk {index} (rerun the command to resume)",
+-                                file.entry.asset.name
+-                            )
+-                        })?;
+-                        bar.inc(u64::try_from(file.entry.asset.chunks[index].decoded_size)?);
++                        let fetched = stage_chunk(api, file, index, &resources, buffer)
++                            .with_context(|| {
++                                format!(
++                                    "Staging {} chunk {index} (rerun the command to resume)",
++                                    file.entry.asset.name
++                                )
++                            })?;
++                        let chunk = &file.entry.asset.chunks[index];
++                        crate::context::RunContext::current().cancel.completed(
++                            u64::try_from(chunk.size)?,
++                            matches!(file.plan.chunks[index].source, ChunkSource::Network),
++                            fetched,
++                        );
++                        bar.inc(u64::try_from(chunk.decoded_size)?);
+                         Ok::<_, anyhow::Error>(())
+                     },
+                 )?;
+@@ -737,7 +746,9 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+         "Insufficient free space: need {} staged bytes plus 64 MiB; have {available}",
+         plan.stage_bytes
+     );
+-    let staged = stage_all(api, root, plan, quiet)?;
++    let staged = crate::context::RunContext::current()
++        .cancel
++        .staging(plan.download_bytes, || stage_all(api, root, plan, quiet))?;
+     cancelled()?;
+     // Detect a release change before committing any of the staged game files.
+     ensure!(
+@@ -758,6 +769,7 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+             asset.name
+         );
+     }
++    crate::ensure_game_closed()?;
+     // Every replacement is checksum-verified before ANY destination is replaced.
+     for file in &plan.changed {
+         cancelled()?;
