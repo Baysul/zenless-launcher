@@ -2,6 +2,7 @@
 mod artwork;
 mod backend;
 mod catalog;
+mod desktop;
 mod install;
 mod launch;
 mod manage;
@@ -10,6 +11,7 @@ mod self_update;
 mod text_input;
 mod transfer;
 mod ui;
+mod umu;
 mod xxmi;
 use backend::{Cancellation, Event, Operation, Outcome, Report, Settings};
 use gpui::{
@@ -26,6 +28,9 @@ use std::{
 };
 use transfer::Transfer;
 
+/// Headline and note while the game is open.
+const GAME_RUNNING: (&str, &str) = ("Game running", "Waiting for the game to exit.");
+
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum Page {
     Home,
@@ -34,6 +39,15 @@ enum Page {
     Downloads,
     Zzmi,
     Status,
+}
+
+/// The groups in the launcher settings sidebar.
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Section {
+    Game,
+    Launch,
+    Appearance,
+    Updates,
 }
 
 #[derive(Copy, Clone)]
@@ -47,6 +61,8 @@ enum Action {
     No,
     Stop,
     Page(Page),
+    /// Show this group in launcher settings.
+    Section(Section),
     Pause(bool),
     Runner,
     Prefix,
@@ -90,11 +106,17 @@ gpui::actions!(zenless_launcher, [TabNext, TabPrevious]);
 
 struct Launcher {
     focus: gpui::FocusHandle,
+    /// Where the left button went down on empty space, until the window starts to move.
+    drag_start: Option<gpui::Point<gpui::Pixels>>,
     artwork: artwork::Artwork,
     update: self_update::State,
     config: Settings,
     page: Page,
+    section: Section,
     transfer: Option<Transfer>,
+    /// Progress through the installed files while they are compared with the release.
+    scanning: Option<Transfer>,
+    game: backend::GameInfo,
     monitor: Option<gpui::Task<()>>,
     busy: Option<Operation>,
     cancellation: Option<Cancellation>,
@@ -166,6 +188,7 @@ impl Launcher {
         ];
         let mut launcher = Self {
             focus: cx.focus_handle(),
+            drag_start: None,
             artwork: artwork::Artwork::default(),
             update: self_update::State::Idle,
             config,
@@ -174,7 +197,10 @@ impl Launcher {
             } else {
                 Page::General
             },
+            section: Section::Game,
             transfer: None,
+            scanning: None,
+            game: backend::GameInfo::default(),
             monitor: None,
             busy: None,
             cancellation: None,
@@ -202,11 +228,48 @@ impl Launcher {
         };
         launcher.rescan(cx);
         launcher.refresh_xxmi();
+        launcher.refresh_game(cx);
         launcher.load_artwork(cx);
         if launcher.config.launcher.auto_update && launcher.page == Page::Home {
             launcher.check_launcher(cx);
         }
         launcher
+    }
+
+    /// Read the installed version and voices, then ask which version is current.
+    fn refresh_game(&mut self, cx: &mut Context<Self>) {
+        let dir = self.config.game_dir.clone();
+        cx.spawn(async move |view, cx| {
+            let local = dir.clone();
+            let installed = cx
+                .background_executor()
+                .spawn(async move { backend::installation(local).ok() })
+                .await;
+            let known = installed.is_some();
+            let current = view.update(cx, |this, cx| {
+                let current = this.config.game_dir == dir;
+                if current {
+                    this.game.installed = installed;
+                    cx.notify();
+                }
+                current
+            });
+            if !known || !current.unwrap_or(false) {
+                return;
+            }
+            // Offline, the last known version stays. Check reports connection problems.
+            let latest = cx
+                .background_executor()
+                .spawn(async { backend::latest_version() })
+                .await;
+            if let Ok(latest) = latest {
+                let _ = view.update(cx, |this, cx| {
+                    this.game.latest = Some(latest);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn free(&self) -> bool {
@@ -283,6 +346,7 @@ impl Launcher {
                                 if matches!(action, Action::Folder) {
                                     this.report = None;
                                     this.headline = "Ready to check".into();
+                                    this.refresh_game(cx);
                                 }
                                 this.note = "Selection saved.".into();
                             }
@@ -308,22 +372,20 @@ impl Launcher {
         } else {
             format!("Preparing {} plan", op.verb())
         };
-        self.note = "Scanning installed files. This can take several minutes.".into();
+        self.note = "Reading the installation.".into();
         cx.notify();
         let cancel = Cancellation::default();
         let events = backend::start(self.config.game_dir.clone(), op, cancel.clone());
-        if op != Operation::Check {
-            self.monitor = Some(cx.spawn(async move |view, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(250))
-                        .await;
-                    if view.update(cx, Launcher::poll_download).is_err() {
-                        break;
-                    }
+        self.monitor = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                if view.update(cx, Launcher::poll_progress).is_err() {
+                    break;
                 }
-            }));
-        }
+            }
+        }));
         self.cancellation = Some(cancel);
         cx.spawn(async move |view, cx| {
             while let Ok(event) = events.recv().await {
@@ -331,6 +393,9 @@ impl Launcher {
                 if view
                     .update(cx, |state, cx| {
                         state.handle(event, op);
+                        if finished {
+                            state.refresh_game(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -348,6 +413,7 @@ impl Launcher {
                     s.cancellation = None;
                     s.monitor=None;
                     s.transfer=None;
+                    s.scanning=None;
                     s.headline = "Updater interrupted".into();
                     s.note = "The worker stopped without returning a result. Run Check files before retrying.".into();
                     cx.notify();
@@ -370,8 +436,15 @@ impl Launcher {
                     let _ = reply.try_send(false);
                 } else {
                     self.headline = format!("Review {} plan", op.verb());
-                    self.note =
-                        "Keep the game closed. The updater will replace changed game files.".into();
+                    self.note = if let Operation::Voice(index) = op {
+                        format!(
+                            "Adds {} voices and replaces any outdated game files. Keep the \
+                             game closed.",
+                            backend::VOICES[index].1
+                        )
+                    } else {
+                        "Keep the game closed. The updater will replace changed game files.".into()
+                    };
                     self.prompt = Some((text, reply));
                 }
             }
@@ -382,24 +455,39 @@ impl Launcher {
                 self.close_blocked = false;
                 self.monitor = None;
                 self.transfer = None;
+                self.scanning = None;
                 let stopped = self.cancellation.take().is_none();
                 match result {
                     Ok(Outcome::Checked(r)) => {
-                        self.headline = if r.needs_update {
-                            "Changes available"
+                        let damaged = r.missing_files + r.changed_files;
+                        self.headline = if !r.needs_update {
+                            "All files are correct".into()
+                        } else if r.installed_version.as_ref() != Some(&r.latest_version) {
+                            format!("Version {} is available", r.latest_version)
+                        } else if damaged == 0 {
+                            "Installation needs repair".into()
+                        } else if damaged == 1 {
+                            "1 file needs repair".into()
                         } else {
-                            "Up to date"
-                        }
-                        .into();
-                        self.note = "Check complete. No game files were changed.".into();
+                            format!("{damaged} files need repair")
+                        };
+                        self.note = "Compared your installed files with the official release. \
+                                     Nothing was changed."
+                            .into();
+                        self.game.latest = Some(r.latest_version.clone());
                         self.report = Some(r);
                     }
                     Ok(Outcome::Applied(r)) => {
                         self.headline = format!("{} complete", op.name());
-                        self.note = format!(
-                            "Verified installation at {}. Check again for a fresh report.",
-                            r.latest_version
-                        );
+                        self.note = if let Operation::Voice(index) = op {
+                            format!(
+                                "{} voices are installed. Choose them in the game's language \
+                                 settings.",
+                                backend::VOICES[index].1
+                            )
+                        } else {
+                            format!("Every file matches version {}.", r.latest_version)
+                        };
                     }
                     Ok(Outcome::Unchanged(r)) => {
                         self.headline = "No changes needed".into();
@@ -429,7 +517,20 @@ impl Launcher {
         }
     }
 
-    fn poll_download(&mut self, cx: &mut Context<Self>) {
+    fn poll_progress(&mut self, cx: &mut Context<Self>) {
+        if let Some(scan) = self.cancellation.as_ref().and_then(Cancellation::scan) {
+            let progress = zenless_updater::DownloadProgress {
+                downloaded: scan.checked,
+                total: scan.total,
+                paused: false,
+            };
+            self.scanning
+                .get_or_insert_with(Transfer::default)
+                .sample(progress, Instant::now());
+            cx.notify();
+        } else if self.scanning.take().is_some() {
+            cx.notify();
+        }
         let progress = self.cancellation.as_ref().and_then(Cancellation::download);
         if let Some(p) = progress.filter(|p| p.total > 0) {
             self.transfer
@@ -452,60 +553,69 @@ impl Launcher {
                 || config.zzmi_enabled);
         if playing {
             self.page = Page::Status;
-            self.headline = "Game running".into();
-            self.note = "Waiting for the game to exit.".into();
+            self.headline = GAME_RUNNING.0.into();
+            self.note = GAME_RUNNING.1.into();
         }
         self.external_pending = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut command = match action {
-                        Action::Manager => {
-                            let root = config
-                                .xxmi_root()
-                                .ok_or_else(|| anyhow::anyhow!("Set up ZZMI first."))?;
-                            let mods = xxmi::inspect(&root)?.mods;
-                            std::fs::create_dir_all(&mods)?;
-                            let mut cmd = Command::new("gio");
-                            cmd.arg("open").arg(mods);
-                            cmd
+            let (stages, updates) = async_channel::unbounded();
+            let work = cx.background_executor().spawn(async move {
+                let say = |stage| {
+                    let _ = stages.try_send(stage);
+                };
+                let mut command = match action {
+                    Action::Manager => {
+                        let root = config
+                            .xxmi_root()
+                            .ok_or_else(|| anyhow::anyhow!("Set up ZZMI first."))?;
+                        let mods = xxmi::inspect(&root)?.mods;
+                        std::fs::create_dir_all(&mods)?;
+                        let mut cmd = Command::new("gio");
+                        cmd.arg("open").arg(mods);
+                        cmd
+                    }
+                    Action::Play if playing => {
+                        if config.zzmi_enabled
+                            && let Some(root) = config.xxmi_root()
+                        {
+                            // The game folder may have changed since setup.
+                            xxmi::configure(&root, &config.game_path()?, &config.xxmi_options())?;
                         }
-                        Action::Official => config.shortcut_command()?,
-                        _ => {
-                            if config.zzmi_enabled
-                                && let Some(root) = config.xxmi_root()
-                            {
-                                // The game folder may have changed since setup.
-                                xxmi::configure(
-                                    &root,
-                                    &config.game_path()?,
-                                    &config.xxmi_options(),
-                                )?;
-                            }
-                            let mut cmd = config.play_command()?;
-                            if playing {
-                                return config.run_game(&mut cmd);
-                            }
-                            cmd
-                        }
+                        let umu = umu::ensure(&say)?;
+                        let mut cmd = config.play_command(&umu)?;
+                        return config.run_game(&mut cmd, &say);
+                    }
+                    _ => config.shortcut_command()?,
+                };
+                let status = command.stdin(Stdio::null()).status()?;
+                anyhow::ensure!(
+                    status.success(),
+                    "Launch failed ({status}). Check your executable and settings."
+                );
+                Ok::<(), anyhow::Error>(())
+            });
+            while let Ok(stage) = updates.recv().await {
+                let _ = view.update(cx, |this, cx| {
+                    let (headline, note) = match stage {
+                        umu::Stage::Preparing(note) => ("Getting ready to play", note),
+                        umu::Stage::Running => GAME_RUNNING,
                     };
-                    let status = command.stdin(Stdio::null()).status()?;
-                    anyhow::ensure!(
-                        status.success(),
-                        "Launch failed ({status}). Check your executable and settings."
-                    );
-                    Ok::<(), anyhow::Error>(())
-                })
-                .await;
+                    this.headline = headline.into();
+                    this.note = note.into();
+                    cx.notify();
+                });
+            }
+            let result = work.await;
             let _ = view.update(cx, |this, cx| {
                 this.external_pending = false;
                 this.refresh_xxmi();
+                // The game can change its voice languages while it runs.
+                this.refresh_game(cx);
                 if let Err(err) = result {
                     this.page = Page::Status;
                     this.headline = "Could not launch".into();
-                    this.note = err.to_string();
+                    this.note = format!("{err:#}");
                 } else if playing {
                     this.page = Page::Home;
                     this.note.clear();
@@ -541,7 +651,7 @@ impl Launcher {
                 self.close_blocked = false;
                 if let Some(control) = &self.cancellation {
                     let _ = control.set_paused(paused);
-                    self.poll_download(cx);
+                    self.poll_progress(cx);
                 }
                 return;
             }
@@ -555,6 +665,7 @@ impl Launcher {
                 let _ = reply.try_send(false);
             }
             self.transfer = None;
+            self.scanning = None;
             self.monitor = None;
             self.page = Page::Status;
             self.close_blocked = false;
@@ -608,26 +719,33 @@ impl Launcher {
         }
     }
 
+    fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = if page == Page::Home && self.busy.is_some() {
+            Page::Status
+        } else {
+            page
+        };
+        self.note.clear();
+        self.report = None;
+        if page == Page::Proton {
+            self.rescan(cx);
+        }
+        if page == Page::Zzmi {
+            self.refresh_xxmi();
+        }
+        cx.notify();
+    }
+
     fn configure_or_run(&mut self, a: Action, cx: &mut Context<Self>) {
         match a {
             Action::Run(op) => self.run(op, cx),
             Action::Folder | Action::Shortcut | Action::Runner | Action::Prefix | Action::Xxmi => {
                 self.choose(a, cx);
             }
-            Action::Page(page) => {
-                self.page = if page == Page::Home && self.busy.is_some() {
-                    Page::Status
-                } else {
-                    page
-                };
+            Action::Page(page) => self.open_page(page, cx),
+            Action::Section(section) => {
+                self.section = section;
                 self.note.clear();
-                self.report = None;
-                if page == Page::Proton {
-                    self.rescan(cx);
-                }
-                if page == Page::Zzmi {
-                    self.refresh_xxmi();
-                }
                 cx.notify();
             }
             Action::Tool(index) => {
@@ -859,6 +977,10 @@ mod paths {
 }
 
 fn main() {
+    // Before the window opens, so the compositor finds the icon on the first run too.
+    if let Err(e) = desktop::register() {
+        eprintln!("Could not add the launcher to the applications menu: {e:#}");
+    }
     application()
         .with_assets(ui::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -880,6 +1002,8 @@ fn open_main_window(cx: &mut App) {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(800.), px(500.))),
         window_decorations: Some(gpui::WindowDecorations::Client),
+        app_id: Some(desktop::APP_ID.into()),
+        icon: desktop::window_icon(),
         titlebar: Some(TitlebarOptions {
             appears_transparent: true,
             title: Some("Zenless launcher".into()),

@@ -674,6 +674,8 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         div()
+            // Selecting text must not drag the window.
+            .block_mouse_except_scroll()
             .flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle(cx))

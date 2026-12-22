@@ -1,7 +1,7 @@
 //! Find Proton builds that Steam knows about and check that this launcher can run them.
 //!
-//! The launcher calls `<tool>/proton run <exe>` directly, so a usable tool must ship the
-//! `proton` entry point, its interpreter must exist, and the bundled Wine must start here.
+//! umu runs `<tool>/proton` as the tool manifest says, so a usable tool must ship both, the
+//! interpreter must exist, and the bundled Wine must start here.
 use crate::catalog;
 use std::{
     cmp::Ordering,
@@ -101,7 +101,7 @@ fn home() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-fn data_home() -> Option<PathBuf> {
+pub fn data_home() -> Option<PathBuf> {
     env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -136,7 +136,7 @@ pub fn resolved(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The Steam installation used for `STEAM_COMPAT_CLIENT_INSTALL_PATH`.
+/// The main Steam installation.
 pub fn steam_dir() -> Option<PathBuf> {
     steam_roots()
         .into_iter()
@@ -364,7 +364,7 @@ pub fn inspect(dir: &Path, origin: Origin) -> Tool {
     }
 }
 
-/// Validate a tool directory for `proton run`. `label` is searched for CPU level hints.
+/// Validate a tool directory. `label` is searched for CPU level hints.
 pub fn check(dir: &Path, label: &str) -> Result<(), String> {
     if let Some(command) = manifest_command(dir) {
         let program = command.split_whitespace().next().unwrap_or_default();
@@ -382,6 +382,9 @@ pub fn check(dir: &Path, label: &str) -> Result<(), String> {
     }
     if !executable(&meta) {
         return Err("The proton script is not executable.".into());
+    }
+    if !dir.join("toolmanifest.vdf").is_file() {
+        return Err("No toolmanifest.vdf, which names the Steam runtime it needs.".into());
     }
     check_interpreter(&proton)?;
     if let Some(level) = cpu_level(label)
@@ -458,7 +461,7 @@ fn check_interpreter(script: &Path) -> Result<(), String> {
     }
 }
 
-fn find_in_path(program: &str) -> Option<PathBuf> {
+pub fn find_in_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|d| d.join(program))
         .find(|p| p.is_file())

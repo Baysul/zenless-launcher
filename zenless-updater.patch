@@ -1,8 +1,51 @@
+diff --git a/README.md b/README.md
+index 25ce0ab..8f65302 100644
+--- a/README.md
++++ b/README.md
+@@ -51,7 +51,7 @@ To restore missing files, resource groups, or damaged launcher metadata, use `re
+ 
+ ### Add a voice language
+ 
+-The updater keeps the voice languages you already have installed. To add another one, list every language you want to keep with `--voice`, separated by commas. A language you leave out won't be updated that run. For example, to keep English and add Japanese:
++The updater keeps the voice languages you already have installed, as listed by the game or shown by a language's main voice files. To add another one, list every language you want to keep with `--voice`, separated by commas. A language you leave out won't be updated that run. For example, to keep English and add Japanese:
+ 
+ ```sh
+ ./target/release/zenless-updater --voice en-us,ja-jp update
+@@ -85,6 +85,6 @@ For all available options:
+ 
+ ## Use from Rust
+ 
+-The package also exports a blocking `zenless_updater` library. In a GUI, call `run` on a worker thread. Pass it options, a `Cancellation` handle, a progress callback, and a confirmation callback. `Options::new(Mode::Check, game_dir)` uses the CLI defaults with terminal output disabled. Progress reports the current phase (fetching, checking, or applying). A clone of the handle can cancel that invocation. An HTTP request already in progress may take until its timeout to finish.
++The package also exports a blocking `zenless_updater` library. In a GUI, call `run` on a worker thread. Pass it options, a `Cancellation` handle, a progress callback, and a confirmation callback. `Options::new(Mode::Check, game_dir)` uses the CLI defaults with terminal output disabled. Progress reports the current phase (fetching, checking, or applying). While files are hashed, `scan()` on a clone of the handle returns the bytes checked so far and the total. `installation` reads the installed version and voice languages from local records, and `latest_version` asks which version is current, both without checking files. A clone of the handle can cancel that invocation. An HTTP request already in progress may take until its timeout to finish.
+ 
+ Check never prompts. When Update or Repair finds work to do, the confirmation callback receives a `&Report` before any changes are applied. Return `Ok(false)` to decline, including when a user dismisses a prompt or the UI disconnects. A check, decline, or no-op leaves game files and updater state untouched. The library uses the same official endpoints, integrity checks, lock, and game-closed guard as the CLI.
 diff --git a/src/api.rs b/src/api.rs
-index 40eed60..9e90c1a 100644
+index 40eed60..6e2053f 100644
 --- a/src/api.rs
 +++ b/src/api.rs
-@@ -186,7 +186,7 @@ impl Api {
+@@ -79,7 +79,8 @@ impl Api {
+         envelope.data.context("HoYo API response has no data")
+     }
+ 
+-    pub fn latest(&self) -> Result<(Branch, Build)> {
++    /// The current Global release branch, without its file manifests.
++    pub fn branch(&self) -> Result<Branch> {
+         let branches: Branches = self.json(
+             API,
+             &[("launcher_id", "VYTpXlbWo8"), ("game_ids[]", "U5hbdsT9W7")],
+@@ -94,6 +95,11 @@ impl Api {
+             branch.name == "main",
+             "Official API returned a non-release branch"
+         );
++        Ok(branch)
++    }
++
++    pub fn latest(&self) -> Result<(Branch, Build)> {
++        let branch = self.branch()?;
+         let build = self.build_at(&branch, &branch.tag)?;
+         Ok((branch, build))
+     }
+@@ -186,7 +192,7 @@ impl Api {
          let _memory = resources.transfer_memory(chunk, download.compression == 1)?;
          let mut last = None;
          for _ in 0..3 {
@@ -12,10 +55,10 @@ index 40eed60..9e90c1a 100644
                  let _network = resources.network()?;
                  let response = self.client.get(url.clone()).send()?.error_for_status()?;
 diff --git a/src/context.rs b/src/context.rs
-index 6e3bbb5..3d11559 100644
+index 6e3bbb5..f3e1571 100644
 --- a/src/context.rs
 +++ b/src/context.rs
-@@ -4,23 +4,112 @@ use anyhow::{Result, ensure};
+@@ -4,23 +4,147 @@ use anyhow::{Result, ensure};
  use std::{
      cell::RefCell,
      sync::{
@@ -35,9 +78,18 @@ index 6e3bbb5..3d11559 100644
 +    pub paused: bool,
 +}
 +
++/// File bytes compared with the official checksums, while scanning an installation
++/// or verifying it after an update. Advances as each file finishes.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct ScanProgress {
++    pub checked: u64,
++    pub total: u64,
++}
++
 +#[derive(Default, Debug)]
 +struct Control {
 +    cancelled: AtomicBool,
++    scan: Mutex<Option<ScanProgress>>,
 +    transfer: Mutex<Option<DownloadProgress>>,
 +    wake: Condvar,
 +}
@@ -66,6 +118,32 @@ index 6e3bbb5..3d11559 100644
 +    #[must_use]
 +    pub fn download(&self) -> Option<DownloadProgress> {
 +        *self.state()
++    }
++
++    fn scan_state(&self) -> MutexGuard<'_, Option<ScanProgress>> {
++        self.0
++            .scan
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    /// Present only while installed files are being hashed.
++    #[must_use]
++    pub fn scan(&self) -> Option<ScanProgress> {
++        *self.scan_state()
++    }
++
++    pub(crate) fn scanning<T>(&self, total: u64, work: impl FnOnce() -> T) -> T {
++        *self.scan_state() = Some(ScanProgress { checked: 0, total });
++        let result = work();
++        *self.scan_state() = None;
++        result
++    }
++
++    pub(crate) fn scanned(&self, size: u64) {
++        if let Some(scan) = self.scan_state().as_mut() {
++            scan.checked = scan.checked.saturating_add(size);
++        }
 +    }
 +
 +    /// Stop admitting chunks, or resume. In-flight requests may finish.
@@ -134,7 +212,7 @@ index 6e3bbb5..3d11559 100644
          );
          Ok(())
 diff --git a/src/lib.rs b/src/lib.rs
-index 73c708d..943ea45 100644
+index 73c708d..672039e 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -18,7 +18,7 @@ mod transfer;
@@ -142,10 +220,57 @@ index 73c708d..943ea45 100644
  
  use anyhow::{Context, Result, bail, ensure};
 -pub use context::Cancellation;
-+pub use context::{Cancellation, DownloadProgress};
++pub use context::{Cancellation, DownloadProgress, ScanProgress};
  use context::{RunContext, cancelled};
  use serde::Serialize;
  use std::{
+@@ -112,6 +112,36 @@ pub struct Report {
+     pub changes: Vec<Change>,
+ }
+ 
++/// What is installed, read from local records without hashing files or network access.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Installation {
++    pub version: Option<String>,
++    /// Voice language codes such as `en-us`, in official order.
++    pub voice_packs: Vec<String>,
++}
++
++/// Read the version and voice languages of an installation.
++///
++/// # Errors
++/// Returns an error when the directory is not a Global installation or cannot be read.
++pub fn installation(game_dir: Option<PathBuf>) -> Result<Installation> {
++    let root = game_directory(game_dir)?;
++    let version = inspect_installation(&root, false)?.version;
++    let voice_packs = updater::installed_voices(&root)?;
++    Ok(Installation {
++        version,
++        voice_packs,
++    })
++}
++
++/// Ask the official service which Global version is current. Blocks on one small request.
++///
++/// # Errors
++/// Returns network and response errors.
++pub fn latest_version() -> Result<String> {
++    RunContext::new(Cancellation::default(), false).enter(|| Ok(api::Api::new()?.branch()?.tag))
++}
++
+ /// Check or maintain the selected installation. Check, decline and unchanged
+ /// outcomes never write files. Confirmation and progress run on the caller thread.
+ /// Cancellation is cooperative and cannot interrupt an in-flight blocking HTTP request.
+@@ -231,6 +261,9 @@ fn perform(
+         pool.install(|| {
+             updater::apply(&api, &root, &plan, &branch.tag, !options.terminal_progress)
+         })?;
++        if !options.voice.is_empty() {
++            updater::record_voices(&root, &options.voice)?;
++        }
+         installed::remember(
+             &root,
+             &installed::Snapshot::new(&branch.tag, &packages, &plan.entries),
 diff --git a/src/tests.rs b/src/tests.rs
 index 9a81e4a..c0eef45 100644
 --- a/src/tests.rs
@@ -201,10 +326,393 @@ index 9a81e4a..c0eef45 100644
 +    }
 +}
 diff --git a/src/updater.rs b/src/updater.rs
-index 72bb252..6add664 100644
+index 72bb252..bcb8171 100644
 --- a/src/updater.rs
 +++ b/src/updater.rs
-@@ -591,14 +591,15 @@ fn prepare_stage<'a>(root: &Path, entry: &'a Entry, plan: &'a FilePlan) -> Resul
+@@ -20,12 +20,30 @@ use std::{
+     path::{Path, PathBuf},
+ };
+ 
++/// Language code, audio folder, and the name used by the official launcher.
+ const VOICES: [(&str, &str, &str); 4] = [
+-    ("zh-cn", "Cn", "chinese"),
+-    ("en-us", "En", "english"),
+-    ("ja-jp", "Jp", "japanese"),
+-    ("ko-kr", "Kr", "korean"),
++    ("zh-cn", "Cn", "Chinese"),
++    ("en-us", "En", "English(US)"),
++    ("ja-jp", "Jp", "Japanese"),
++    ("ko-kr", "Kr", "Korean"),
+ ];
++/// Installed voice languages, one per line. The official launcher reads the first file
++/// (`audio_pkg_scan_dir` in its game configuration) and the game keeps both.
++const VOICE_LIST: &str = "ZenlessZoneZero_Data/Persistent/audio_lang_launcher";
++const GAME_VOICE_LIST: &str = "ZenlessZoneZero_Data/Persistent/audio_lang";
++
++/// The language a category belongs to, with the resource group it voices, if any:
++/// `ja-jp` is the main Japanese pack and `ja-jp-10103` voices group `10103`.
++fn voice_category(field: &str) -> Option<(&'static str, Option<&str>)> {
++    VOICES.iter().find_map(|(language, _, _)| {
++        let rest = field.strip_prefix(language)?;
++        if rest.is_empty() {
++            Some((*language, None))
++        } else {
++            Some((*language, Some(rest.strip_prefix('-')?)))
++        }
++    })
++}
+ 
+ #[derive(Deserialize)]
+ struct LocalCategory {
+@@ -64,12 +82,20 @@ pub fn select_packages(
+     }
+     let mut wanted_voices: HashSet<String> = voices.iter().cloned().collect();
+     if voices.is_empty() {
+-        for (language, code, _) in VOICES {
+-            if audio_files_present(root, code)? {
+-                wanted_voices.insert(language.to_owned());
+-            }
+-        }
++        wanted_voices.extend(installed_voices(root)?);
+     }
++    // A newly added language has no files yet, so voice the groups that are installed.
++    let voiced_groups: HashSet<String> = if voices.is_empty() {
++        HashSet::new()
++    } else {
++        selected
++            .iter()
++            .map(|field| match voice_category(field) {
++                Some((_, Some(group))) => group.to_owned(),
++                _ => field.clone(),
++            })
++            .collect()
++    };
+     let available: HashSet<_> = packages.iter().map(|p| p.matching_field.as_str()).collect();
+     for voice in &wanted_voices {
+         ensure!(
+@@ -87,15 +113,73 @@ pub fn select_packages(
+     Ok(packages
+         .into_iter()
+         .filter(|p| {
+-            if VOICES.iter().any(|(v, _, _)| *v == p.matching_field) {
+-                wanted_voices.contains(&p.matching_field)
+-            } else {
+-                full || selected.contains(&p.matching_field)
++            let field = &p.matching_field;
++            match voice_category(field) {
++                Some((language, None)) => wanted_voices.contains(language),
++                // The official service marks some of every language's groups as base.
++                Some((language, Some(group))) => {
++                    wanted_voices.contains(language)
++                        && (full || selected.contains(field) || voiced_groups.contains(group))
++                }
++                None => full || selected.contains(field),
+             }
+         })
+         .collect())
+ }
+ 
++fn read_voice_list(root: &Path, name: &str) -> Result<Vec<String>> {
++    Ok(crate::read_text(&game_path(root, name)?)?
++        .unwrap_or_default()
++        .lines()
++        .map(|line| line.trim().to_owned())
++        .filter(|line| !line.is_empty())
++        .collect())
++}
++
++/// Languages the official record lists, or whose main pack has files on disk.
++pub fn installed_voices(root: &Path) -> Result<Vec<String>> {
++    let listed = read_voice_list(root, VOICE_LIST)?;
++    let mut installed = Vec::new();
++    for (language, code, name) in VOICES {
++        if listed.iter().any(|line| line.eq_ignore_ascii_case(name))
++            || audio_files_present(root, code)?
++        {
++            installed.push(language.to_owned());
++        }
++    }
++    Ok(installed)
++}
++
++/// Tell the game and the official launcher about installed languages. Only adds entries.
++pub fn record_voices(root: &Path, voices: &[String]) -> Result<()> {
++    for (list, short) in [(VOICE_LIST, false), (GAME_VOICE_LIST, true)] {
++        let mut lines = read_voice_list(root, list)?;
++        let before = lines.len();
++        for (language, code, name) in VOICES {
++            let entry = if short { code } else { name };
++            if voices.iter().any(|voice| voice == language)
++                && !lines.iter().any(|line| line.eq_ignore_ascii_case(entry))
++            {
++                lines.push(entry.to_owned());
++            }
++        }
++        if lines.len() > before {
++            let path = game_path(root, list)?;
++            fs::create_dir_all(path.parent().context("No voice list directory")?)?;
++            atomic_write(root, list, (lines.join("\r\n") + "\r\n").as_bytes())?;
++        }
++    }
++    Ok(())
++}
++
++/// Numbered files such as `10100.pck` voice one resource group. Older runs installed some
++/// for every language, so only the main pack's files show that a language is installed.
++fn is_main_voice_file(name: &str) -> bool {
++    !name
++        .strip_suffix(".pck")
++        .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
++}
++
+ fn audio_files_present(root: &Path, code: &str) -> Result<bool> {
+     for location in ["StreamingAssets", "Persistent"] {
+         let relative = format!("ZenlessZoneZero_Data/{location}/Audio/Windows/Full/{code}");
+@@ -107,7 +191,10 @@ fn audio_files_present(root: &Path, code: &str) -> Result<bool> {
+                     !item.file_type()?.is_symlink(),
+                     "Refusing voice-pack symlink"
+                 );
+-                if item.file_type()?.is_file() && item.metadata()?.len() > 60 {
++                if is_main_voice_file(&item.file_name().to_string_lossy())
++                    && item.file_type()?.is_file()
++                    && item.metadata()?.len() > 60
++                {
+                     return Ok(true);
+                 }
+             }
+@@ -167,7 +254,8 @@ pub fn recorded_files(root: &Path) -> Result<Option<HashSet<String>>> {
+     Ok(Some(names))
+ }
+ 
+-fn installed_voices(root: &Path, recorded: Option<&HashSet<String>>) -> Result<HashSet<String>> {
++/// Repair also trusts leftover version records, so a wholly deleted language comes back.
++fn repairable_voices(root: &Path, recorded: Option<&HashSet<String>>) -> Result<HashSet<String>> {
+     let mut records = Vec::new();
+     for item in fs::read_dir(root)? {
+         let name = item?.file_name().to_string_lossy().to_ascii_lowercase();
+@@ -175,13 +263,16 @@ fn installed_voices(root: &Path, recorded: Option<&HashSet<String>>) -> Result<H
+             records.push(name);
+         }
+     }
+-    let mut wanted = HashSet::new();
+-    for (language, code, word) in VOICES {
+-        if audio_files_present(root, code)?
+-            || records.iter().any(|name| name.contains(word))
++    let mut wanted: HashSet<String> = installed_voices(root)?.into_iter().collect();
++    for (language, code, name) in VOICES {
++        let word = name.to_ascii_lowercase();
++        if records.iter().any(|record| record.contains(&word))
+             || recorded.is_some_and(|names| {
+                 let marker = format!("Audio/Windows/Full/{code}/");
+-                names.iter().any(|name| name.contains(&marker))
++                names.iter().any(|name| {
++                    name.split_once(&marker)
++                        .is_some_and(|(_, file)| is_main_voice_file(file))
++                })
+             })
+         {
+             wanted.insert(language.to_owned());
+@@ -240,7 +331,7 @@ pub fn select_repair(
+         );
+     }
+     let wanted = if voices.is_empty() {
+-        installed_voices(root, recorded)?
++        repairable_voices(root, recorded)?
+     } else {
+         voices.iter().cloned().collect()
+     };
+@@ -264,16 +355,19 @@ pub fn select_repair(
+         if !allowed.contains(field.as_str()) {
+             continue;
+         }
+-        let is_voice = VOICES.iter().any(|(voice, _, _)| *voice == field);
+         let evidence = if field == "game" {
+             Evidence::Present
+         } else {
+             group_evidence(root, &entries, recorded)?
+         };
+-        let required = if is_voice {
+-            wanted.contains(&field)
+-        } else {
+-            full || field == "game" || base.contains(field.as_str()) || evidence != Evidence::Absent
++        let installable = full
++            || field == "game"
++            || base.contains(field.as_str())
++            || evidence != Evidence::Absent;
++        let required = match voice_category(&field) {
++            Some((language, None)) => wanted.contains(language),
++            Some((language, Some(_))) => wanted.contains(language) && installable,
++            None => installable,
+         };
+         if !required {
+             continue;
+@@ -379,6 +473,14 @@ fn locate_chunk(
+     }
+ }
+ 
++fn installed_size(entries: &[Entry]) -> Result<u64> {
++    entries.iter().try_fold(0u64, |total, entry| {
++        total
++            .checked_add(u64::try_from(entry.asset.size).context("Negative file size")?)
++            .context("Selected installation size overflow")
++    })
++}
++
+ pub fn scan(
+     root: &Path,
+     entries: Vec<Entry>,
+@@ -390,70 +492,76 @@ pub fn scan(
+         .iter()
+         .map(|asset| (asset.name.as_str(), asset))
+         .collect();
++    let total_bytes = installed_size(&entries)?;
+     let bar = progress(entries.len() as u64, "Checking files", quiet);
+-    let result: Result<Vec<Option<(FilePlan, Change)>>> = entries
+-        .par_iter()
+-        .enumerate()
+-        .map_init(
+-            || vec![0u8; CHUNK_BUFFER],
+-            |buffer, (index, entry)| {
+-                cancelled()?;
+-                let asset = &entry.asset;
+-                let path = game_path(root, &asset.name)?;
+-                let change = if matches_file(&path, asset.size, &asset.hash)? {
+-                    None
+-                } else {
+-                    let existing = open_existing(&path)?;
+-                    let stage = open_existing(&stage_path(root, &asset.name, &asset.hash)?)?;
+-                    let source_identity = identity(existing.as_ref())?;
+-                    let stage_identity = identity(stage.as_ref())?;
+-                    let mut old_chunks = HashMap::new();
+-                    if let Some(old) = old_assets.get(asset.name.as_str()) {
+-                        for chunk in &old.chunks {
+-                            old_chunks
+-                                .entry((chunk.hash.to_ascii_lowercase(), chunk.decoded_size))
+-                                .or_insert(chunk.offset);
++    let control = crate::context::RunContext::current().cancel;
++    let scan = || -> Result<Vec<Option<(FilePlan, Change)>>> {
++        entries
++            .par_iter()
++            .enumerate()
++            .map_init(
++                || vec![0u8; CHUNK_BUFFER],
++                |buffer, (index, entry)| {
++                    cancelled()?;
++                    let asset = &entry.asset;
++                    let path = game_path(root, &asset.name)?;
++                    let change = if matches_file(&path, asset.size, &asset.hash)? {
++                        None
++                    } else {
++                        let existing = open_existing(&path)?;
++                        let stage = open_existing(&stage_path(root, &asset.name, &asset.hash)?)?;
++                        let source_identity = identity(existing.as_ref())?;
++                        let stage_identity = identity(stage.as_ref())?;
++                        let mut old_chunks = HashMap::new();
++                        if let Some(old) = old_assets.get(asset.name.as_str()) {
++                            for chunk in &old.chunks {
++                                old_chunks
++                                    .entry((chunk.hash.to_ascii_lowercase(), chunk.decoded_size))
++                                    .or_insert(chunk.offset);
++                            }
+                         }
+-                    }
+-                    let mut chunks = Vec::with_capacity(asset.chunks.len());
+-                    let mut download_bytes = 0u64;
+-                    for chunk in &asset.chunks {
+-                        let old_offset = old_chunks
+-                            .get(&(chunk.hash.to_ascii_lowercase(), chunk.decoded_size))
+-                            .copied();
+-                        let source = locate_chunk(
+-                            stage.as_ref(),
+-                            existing.as_ref(),
+-                            chunk,
+-                            old_offset,
+-                            buffer,
+-                        )?;
+-                        if matches!(source, ChunkSource::Network) {
+-                            download_bytes +=
+-                                u64::try_from(chunk.size).context("Negative chunk size")?;
++                        let mut chunks = Vec::with_capacity(asset.chunks.len());
++                        let mut download_bytes = 0u64;
++                        for chunk in &asset.chunks {
++                            let old_offset = old_chunks
++                                .get(&(chunk.hash.to_ascii_lowercase(), chunk.decoded_size))
++                                .copied();
++                            let source = locate_chunk(
++                                stage.as_ref(),
++                                existing.as_ref(),
++                                chunk,
++                                old_offset,
++                                buffer,
++                            )?;
++                            if matches!(source, ChunkSource::Network) {
++                                download_bytes +=
++                                    u64::try_from(chunk.size).context("Negative chunk size")?;
++                            }
++                            chunks.push(ChunkPlan { source, old_offset });
+                         }
+-                        chunks.push(ChunkPlan { source, old_offset });
+-                    }
+-                    Some((
+-                        FilePlan {
+-                            entry: index,
+-                            chunks,
+-                            source_identity,
+-                            stage_identity,
+-                        },
+-                        Change {
+-                            path: asset.name.clone(),
+-                            missing: existing.is_none(),
+-                            size: u64::try_from(asset.size).context("Negative file size")?,
+-                            download_bytes,
+-                        },
+-                    ))
+-                };
+-                bar.inc(1);
+-                Ok(change)
+-            },
+-        )
+-        .collect();
++                        Some((
++                            FilePlan {
++                                entry: index,
++                                chunks,
++                                source_identity,
++                                stage_identity,
++                            },
++                            Change {
++                                path: asset.name.clone(),
++                                missing: existing.is_none(),
++                                size: u64::try_from(asset.size).context("Negative file size")?,
++                                download_bytes,
++                            },
++                        ))
++                    };
++                    bar.inc(1);
++                    control.scanned(u64::try_from(asset.size)?);
++                    Ok(change)
++                },
++            )
++            .collect()
++    };
++    let result = control.scanning(total_bytes, scan);
+     bar.finish_and_clear();
+     let mut changes = Vec::new();
+     let mut files = Vec::new();
+@@ -464,11 +572,7 @@ pub fn scan(
+     Ok(Plan {
+         download_bytes: changes.iter().map(|c| c.download_bytes).sum(),
+         stage_bytes: changes.iter().map(|c| c.size).sum(),
+-        total_bytes: entries.iter().try_fold(0u64, |total, entry| {
+-            total
+-                .checked_add(u64::try_from(entry.asset.size).context("Negative file size")?)
+-                .context("Selected installation size overflow")
+-        })?,
++        total_bytes,
+         entries,
+         changed: files,
+         changes,
+@@ -591,14 +695,15 @@ fn prepare_stage<'a>(root: &Path, entry: &'a Entry, plan: &'a FilePlan) -> Resul
      })
  }
  
@@ -222,7 +730,7 @@ index 72bb252..6add664 100644
      let chunk = &file.entry.asset.chunks[index];
      let planned = &file.plan.chunks[index];
      let check_stage = match file.contents {
-@@ -618,7 +619,7 @@ fn stage_chunk(
+@@ -618,7 +723,7 @@ fn stage_chunk(
              &chunk.hash,
              buffer,
          )? {
@@ -231,7 +739,7 @@ index 72bb252..6add664 100644
          }
      }
      if let Some(source) = &file.source
-@@ -639,10 +640,11 @@ fn stage_chunk(
+@@ -639,10 +744,11 @@ fn stage_chunk(
                      buffer,
                  )?)
          {
@@ -245,7 +753,7 @@ index 72bb252..6add664 100644
  }
  
  fn finish_stage(file: &StagedFile<'_>, resources: &Resources) -> Result<FileIdentity> {
-@@ -706,13 +708,20 @@ fn stage_all(
+@@ -706,13 +812,20 @@ fn stage_all(
                  .try_for_each_init(
                      || vec![0u8; CHUNK_BUFFER],
                      |buffer, (file, index)| {
@@ -273,7 +781,7 @@ index 72bb252..6add664 100644
                          Ok::<_, anyhow::Error>(())
                      },
                  )?;
-@@ -737,7 +746,9 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+@@ -737,7 +850,9 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
          "Insufficient free space: need {} staged bytes plus 64 MiB; have {available}",
          plan.stage_bytes
      );
@@ -284,7 +792,7 @@ index 72bb252..6add664 100644
      cancelled()?;
      // Detect a release change before committing any of the staged game files.
      ensure!(
-@@ -758,6 +769,7 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+@@ -758,6 +873,7 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
              asset.name
          );
      }
@@ -292,3 +800,30 @@ index 72bb252..6add664 100644
      // Every replacement is checksum-verified before ANY destination is replaced.
      for file in &plan.changed {
          cancelled()?;
+@@ -771,10 +887,9 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+     }
+     // Verify the entire selected installation, including previously unchanged files.
+     let bar = progress(plan.entries.len() as u64, "Verifying installation", quiet);
+-    let verified: Result<Vec<()>> = plan
+-        .entries
+-        .par_iter()
+-        .map(|entry| {
++    let control = crate::context::RunContext::current().cancel;
++    let verify = || -> Result<()> {
++        plan.entries.par_iter().try_for_each(|entry| {
+             let asset = &entry.asset;
+             ensure!(
+                 matches_file(&game_path(root, &asset.name)?, asset.size, &asset.hash)?,
+@@ -782,9 +897,11 @@ pub fn apply(api: &Api, root: &Path, plan: &Plan, version: &str, quiet: bool) ->
+                 asset.name
+             );
+             bar.inc(1);
++            control.scanned(u64::try_from(asset.size)?);
+             Ok(())
+         })
+-        .collect();
++    };
++    let verified = control.scanning(plan.total_bytes, verify);
+     bar.finish_and_clear();
+     verified?;
+     cancelled()?;

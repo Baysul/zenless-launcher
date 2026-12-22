@@ -10,7 +10,9 @@ use std::{
     sync::mpsc,
     thread,
 };
-pub use zenless_updater::{Cancellation, Outcome, Report};
+pub use zenless_updater::{
+    Cancellation, Installation, Outcome, Report, installation, latest_version,
+};
 use zenless_updater::{Mode, Options, Progress};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -111,11 +113,42 @@ impl Settings {
     }
 }
 
+/// Voice languages in the official release: updater code and display name.
+pub const VOICES: [(&str, &str); 4] = [
+    ("en-us", "English"),
+    ("ja-jp", "Japanese"),
+    ("ko-kr", "Korean"),
+    ("zh-cn", "Chinese"),
+];
+
+pub fn voice_name(code: &str) -> &str {
+    VOICES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or(code, |(_, name)| name)
+}
+
+/// What is known about the game without checking its files.
+#[derive(Clone, Debug, Default)]
+pub struct GameInfo {
+    pub installed: Option<Installation>,
+    pub latest: Option<String>,
+}
+
+impl GameInfo {
+    pub fn update_available(&self) -> bool {
+        let installed = self.installed.as_ref().and_then(|i| i.version.as_ref());
+        installed.is_some() && self.latest.is_some() && installed != self.latest.as_ref()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Check,
     Update,
     Repair,
+    /// Add the voice language at this position in `VOICES`.
+    Voice(usize),
 }
 impl Operation {
     pub fn name(self) -> &'static str {
@@ -123,6 +156,7 @@ impl Operation {
             Self::Check => "Check",
             Self::Update => "Update",
             Self::Repair => "Repair",
+            Self::Voice(_) => "Voice pack install",
         }
     }
     pub fn verb(self) -> &'static str {
@@ -130,6 +164,7 @@ impl Operation {
             Self::Check => "check",
             Self::Update => "update",
             Self::Repair => "repair",
+            Self::Voice(_) => "voice pack",
         }
     }
 }
@@ -138,7 +173,7 @@ impl From<Operation> for Mode {
     fn from(value: Operation) -> Self {
         match value {
             Operation::Check => Self::Check,
-            Operation::Update => Self::Update,
+            Operation::Update | Operation::Voice(_) => Self::Update,
             Operation::Repair => Self::Repair,
         }
     }
@@ -157,7 +192,13 @@ pub fn start(
 ) -> async_channel::Receiver<Event> {
     let (tx, rx) = async_channel::unbounded();
     thread::spawn(move || {
-        let options = Options::new(op.into(), dir);
+        let options = match options(op, dir) {
+            Ok(options) => options,
+            Err(error) => {
+                let _ = tx.send_blocking(Event::Done(Err(error)));
+                return;
+            }
+        };
         let result = zenless_updater::run(
             options,
             cancel,
@@ -176,21 +217,42 @@ pub fn start(
     rx
 }
 
+fn options(op: Operation, dir: Option<PathBuf>) -> Result<Options> {
+    let mut options = Options::new(op.into(), dir);
+    if let Operation::Voice(index) = op {
+        // The updater maintains exactly the languages it is given, so keep the others.
+        options.voice = installation(options.game_dir.clone())?.voice_packs;
+        let added = VOICES[index].0;
+        if !options.voice.iter().any(|voice| voice == added) {
+            options.voice.push(added.to_owned());
+        }
+    }
+    Ok(options)
+}
+
 fn request_confirmation(tx: &Sender<Event>, plan: String) -> bool {
     let (answer, rx) = mpsc::sync_channel(1);
     tx.send_blocking(Event::Plan(plan, answer)).is_ok() && rx.recv().unwrap_or(false)
 }
 
+/// Changed files are staged in full before they replace the old ones, plus a 64 MiB reserve.
+pub fn space_needed(report: &Report) -> u64 {
+    report.staging_bytes.saturating_add(64 << 20)
+}
+
+/// Files named in a plan. More would push its buttons out of view.
+const PLANNED_FILES: usize = 4;
+
 fn describe(report: &Report) -> String {
     use std::fmt::Write as _;
     let mut text = format!(
-        "Installed: {}    Latest: {}\n{} missing · {} changed\nDownload: {}    Staging: {} (+64 MiB reserve)",
+        "Installed: {}    Latest: {}\n{} missing · {} changed\nDownload: {}    Free space needed: {}",
         report.installed_version.as_deref().unwrap_or("Unknown"),
         report.latest_version,
         report.missing_files,
         report.changed_files,
         bytes(report.download_bytes),
-        bytes(report.staging_bytes)
+        bytes(space_needed(report))
     );
     for problem in &report.metadata_problems {
         let _ = write!(text, "\nMetadata: {problem}");
@@ -204,7 +266,7 @@ fn describe(report: &Report) -> String {
             bytes(group.bytes)
         );
     }
-    for change in report.changes.iter().take(12) {
+    for change in report.changes.iter().take(PLANNED_FILES) {
         let _ = write!(
             text,
             "\n{}  {}",
@@ -212,8 +274,12 @@ fn describe(report: &Report) -> String {
             change.path
         );
     }
-    if report.changes.len() > 12 {
-        let _ = write!(text, "\n… and {} more", report.changes.len() - 12);
+    if report.changes.len() > PLANNED_FILES {
+        let _ = write!(
+            text,
+            "\n… and {} more",
+            report.changes.len() - PLANNED_FILES
+        );
     }
     text
 }

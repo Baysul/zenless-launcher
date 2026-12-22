@@ -1,6 +1,6 @@
 //! Native GPUI layout. Only the illustration and transparent wordmark are bitmaps.
 use crate::{
-    Action, Launcher, Operation, Page, TabNext, TabPrevious, backend,
+    Action, Launcher, Operation, Page, Section, TabNext, TabPrevious, backend,
     catalog::{self, Manager},
     install::{Progress, Stage},
     manage::{Job, JobKind},
@@ -8,9 +8,9 @@ use crate::{
     transfer::Transfer,
 };
 use gpui::{
-    AnyElement, AssetSource, Context, Div, ElementId, FontWeight, MouseButton, ObjectFit, Role,
-    SharedString, Stateful, StyledImage, Window, div, img, prelude::*, px, relative, rems as r,
-    rgb, rgba, svg,
+    AnyElement, AssetSource, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ObjectFit, Role, SharedString, Stateful, StyledImage, Window, div, img,
+    prelude::*, px, relative, rems as r, rgb, rgba, svg,
 };
 use std::{
     borrow::Cow,
@@ -79,6 +79,17 @@ fn heading(s: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(s)
 }
 
+/// A card grouping related settings.
+fn panel() -> Div {
+    column()
+        .gap(r(0.8))
+        .p(r(1.15))
+        .rounded(r(0.92))
+        .border_1()
+        .border_color(rgb(0x0035_4159))
+        .bg(rgba(BUILD_ROW))
+}
+
 fn percent(done: u64, total: u64) -> u8 {
     if total == 0 {
         return 0;
@@ -123,6 +134,36 @@ fn pill(
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+/// A surface that drags the window from anywhere no control blocks the pointer.
+fn drag_surface(cx: &mut Context<Launcher>) -> Div {
+    div()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.drag_start = Some(event.position);
+            }),
+        )
+        // Waiting for movement keeps plain clicks away from the compositor.
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, w, _| {
+            if event.pressed_button == Some(MouseButton::Left)
+                && this
+                    .drag_start
+                    .take_if(|start| (event.position - *start).magnitude() > 2.)
+                    .is_some()
+            {
+                w.start_window_move();
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.drag_start = None),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.drag_start = None),
+        )
+}
+
 fn button(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -131,8 +172,8 @@ fn button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        // Controls overlap the window drag strip. Without this the strip also receives the
-        // press and starts a compositor move, which swallows the release, so clicks never land.
+        // The window drags from any surface that does not block the pointer. Without this a click
+        // that wobbles starts a compositor move, which swallows the release, so it never lands.
         .block_mouse_except_scroll()
         .flex()
         .items_center()
@@ -244,13 +285,16 @@ fn switch(
     )
 }
 
-fn maintenance(cx: &mut Context<Launcher>) -> Div {
-    let mut actions = row().w_full();
+fn maintenance(update: bool, cx: &mut Context<Launcher>) -> Div {
+    let mut actions = row().w_full().when(!update, Styled::justify_around);
     for (op, symbol) in [
         (Operation::Check, icon!("shield-check", 1.95)),
         (Operation::Update, icon!("download", 1.95)),
         (Operation::Repair, icon!("wrench", 1.95)),
     ] {
+        if op == Operation::Update && !update {
+            continue;
+        }
         if op != Operation::Check {
             actions = actions.child(div().w(px(1.)).h(r(2.15)).bg(rgba(0xffff_ff90)));
         }
@@ -273,12 +317,11 @@ fn maintenance(cx: &mut Context<Launcher>) -> Div {
 
 fn download(transfer: &Transfer, op: Option<Operation>, cx: &mut Context<Launcher>) -> Div {
     let paused = transfer.progress.paused;
-    let title = if paused {
-        "Download paused"
-    } else if op == Some(Operation::Repair) {
-        "Repairing files"
-    } else {
-        "Downloading update"
+    let title = match op {
+        _ if paused => "Download paused",
+        Some(Operation::Repair) => "Repairing files",
+        Some(Operation::Voice(_)) => "Downloading voices",
+        _ => "Downloading update",
     };
     let percent = transfer.percent();
     let mut stats = row()
@@ -338,12 +381,91 @@ fn download(transfer: &Transfer, op: Option<Operation>, cx: &mut Context<Launche
         ))
 }
 
+fn scan_progress(scan: &Transfer) -> Div {
+    let (rate, eta) = scan.estimates();
+    let percent = u8::try_from(scan.percent()).unwrap_or(100);
+    column()
+        .gap(r(0.4))
+        .child(
+            row().child(label(scan.amount())).child(
+                strong(1.2)
+                    .text_color(rgb(YELLOW))
+                    .child(format!("{percent}%")),
+            ),
+        )
+        .child(bar(percent, 0.7))
+        .child(row().child(small(rate)).child(small(eta)))
+}
+
+/// What a check compared, and which files differ when they can simply be repaired.
+fn check_report(report: &backend::Report) -> Div {
+    const SHOWN: usize = 4;
+    let voices: Vec<_> = report
+        .voice_packs
+        .iter()
+        .map(|code| backend::voice_name(code))
+        .collect();
+    let mut body = column()
+        .gap(r(0.86))
+        .child(rule())
+        .child(format!(
+            "Installed   {}     Latest   {}",
+            report.installed_version.as_deref().unwrap_or("Unknown"),
+            report.latest_version
+        ))
+        .child(label(format!(
+            "{} checked  ·  {} missing  ·  {} changed",
+            report.files_checked, report.missing_files, report.changed_files
+        )));
+    if !voices.is_empty() {
+        body = body.child(label(format!("Voice packs: {}", voices.join(", "))));
+    }
+    if !report.needs_update {
+        return body;
+    }
+    if report.installed_version.as_ref() == Some(&report.latest_version) {
+        let mut files = column().gap(r(0.2));
+        for change in report.changes.iter().take(SHOWN) {
+            let state = if change.missing { "Missing" } else { "Changed" };
+            // The start of these paths is always the same; the file name matters.
+            files = files.child(
+                row()
+                    .justify_start()
+                    .gap(r(0.6))
+                    .child(small(state).flex_none())
+                    .child(
+                        small(change.path.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_start(),
+                    ),
+            );
+        }
+        if report.changes.len() > SHOWN {
+            files = files.child(small(format!(
+                "… and {} more",
+                report.changes.len() - SHOWN
+            )));
+        }
+        body = body.child(files);
+    }
+    for problem in &report.metadata_problems {
+        body = body.child(small(problem.clone()));
+    }
+    body.child(label(format!(
+        "Download {}   ·   Needs {} free space",
+        backend::bytes(report.download_bytes),
+        backend::bytes(backend::space_needed(report))
+    )))
+}
+
 impl Launcher {
     fn home(&self, cx: &mut Context<Self>) -> Div {
         let actions = if let Some(transfer) = &self.transfer {
             download(transfer, self.busy, cx)
         } else {
-            maintenance(cx)
+            maintenance(self.game.update_available(), cx)
         };
         let runner = self.runner_label();
         let mut proton = row()
@@ -404,24 +526,12 @@ impl Launcher {
         let mut body = column()
             .gap(r(0.86))
             .child(strong(1.7).child(self.headline.clone()))
-            .child(label(self.note.clone()));
+            .child(label(self.note.clone()))
+            .when_some(self.scanning.as_ref(), |s, scan| {
+                s.child(scan_progress(scan))
+            });
         if let Some(report) = &self.report {
-            body = body
-                .child(rule())
-                .child(format!(
-                    "Installed   {}     Latest   {}",
-                    report.installed_version.as_deref().unwrap_or("Unknown"),
-                    report.latest_version
-                ))
-                .child(label(format!(
-                    "{} checked  ·  {} missing  ·  {} changed",
-                    report.files_checked, report.missing_files, report.changed_files
-                )))
-                .child(label(format!(
-                    "Download {}   ·   Staging {} + 64 MiB",
-                    backend::bytes(report.download_bytes),
-                    backend::bytes(report.staging_bytes)
-                )));
+            body = body.child(check_report(report));
         }
         if let Some((plan, _)) = &self.prompt {
             body = body.child(rule()).child(label(plan.clone())).child(
@@ -449,9 +559,22 @@ impl Launcher {
                     .child("Stop operation"),
             );
         } else if self.free() {
+            let fix = self.report.as_ref().filter(|r| r.needs_update).map(|r| {
+                match &r.installed_version {
+                    Some(installed) if *installed != r.latest_version => Operation::Update,
+                    _ => Operation::Repair,
+                }
+            });
             body = body.child(
-                row().child(back(cx)).child(
-                    button(
+                row().child(back(cx)).child(match fix {
+                    Some(op) => button("fix", op.name(), Action::Run(op), cx)
+                        .px_4()
+                        .py_2()
+                        .bg(rgb(YELLOW))
+                        .text_color(rgb(INK))
+                        .rounded_full()
+                        .child(strong(1.).child(op.name())),
+                    None => button(
                         "setup",
                         "Launcher settings",
                         Action::Page(Page::General),
@@ -459,7 +582,7 @@ impl Launcher {
                     )
                     .p_2()
                     .child("Launcher settings"),
-                ),
+                }),
             );
         }
         body
@@ -472,8 +595,7 @@ impl Launcher {
             .bg(rgba(0x050b_20aa))
             .when(self.page == Page::Proton, |s| {
                 s.bg(rgb(INK)).px(r(0.55)).py(r(0.22)).gap(r(0.85))
-            })
-            .block_mouse_except_scroll();
+            });
         if home && self.free() {
             if let self_update::State::Installed(version) = &self.update {
                 tools = tools.child(
@@ -507,8 +629,8 @@ impl Launcher {
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
-        let config = &self.config;
-        let proton = self.page == Page::Proton;
+        // These pages use the wide frame and its larger title.
+        let wide = matches!(self.page, Page::Proton | Page::General);
         let title = match self.page {
             Page::Proton => "Proton settings",
             Page::Downloads => "Download Proton",
@@ -516,12 +638,12 @@ impl Launcher {
             _ => "Launcher settings",
         };
         let mut body = column()
-            .gap(r(if proton { 0.92 } else { 1.02 }))
+            .gap(r(if wide { 0.92 } else { 1.02 }))
             .child(
                 row()
                     .justify_start()
-                    .gap(r(if proton { 1.22 } else { 0.7 }))
-                    .when(proton, |s| s.mb(r(0.25)))
+                    .gap(r(if wide { 1.22 } else { 0.7 }))
+                    .when(wide, |s| s.mb(r(0.25)))
                     .child(
                         button(
                             "back",
@@ -534,15 +656,15 @@ impl Launcher {
                             cx,
                         )
                         .size(r(2.))
-                        .child(icon!("arrow-left", if proton { 1.96 } else { 1.7 })),
+                        .child(icon!("arrow-left", if wide { 1.96 } else { 1.7 })),
                     )
                     .child(
-                        strong(if proton { 2.48 } else { 2. })
-                            .when(proton, |s| s.line_height(r(3.)))
+                        strong(if wide { 2.48 } else { 2. })
+                            .when(wide, |s| s.line_height(r(3.)))
                             .child(title),
                     ),
             )
-            .when(!proton, |s| s.child(rule()))
+            .when(!wide, |s| s.child(rule()))
             // Long forms scroll, so keep messages next to the title where they are seen.
             .when(!self.note.is_empty(), |s| {
                 s.child(label(self.note.clone()).text_color(rgb(YELLOW)))
@@ -551,28 +673,160 @@ impl Launcher {
             Page::Proton => self.proton_builds(body, cx),
             Page::Downloads => self.downloads(body, cx),
             Page::Zzmi => self.zzmi_page(body, cx),
-            _ => {body
-                .child(picker("Game folder", config.game_dir.as_deref(), "~/Games/Zenless", Action::Folder, cx))
-                .child(picker("Official launcher shortcut", config.official_shortcut.as_deref(), "Choose a trusted .desktop file", Action::Shortcut, cx))
-                .when(config.official_shortcut.is_some(), |s| s.child(button("official", "Open official launcher", Action::Official, cx).py_2().child("Open official launcher")))
-                .child(label("Play uses the official shortcut until you choose a Proton executable or enable ZZMI."))
-                .child(rule())
-                .child(self.game_options(cx))
-                .child(rule())
-                .child(setting_switch(
-                    "refresh-art", "Update splash art",
-                    self.artwork.message.unwrap_or("Check HoYoPlay for new Zenless Zone Zero artwork at startup."),
-                    config.launcher.refresh_artwork, Action::ToggleArtwork, cx,
-                ))
-                .child(setting_switch(
-                    "animate-art", "Animate splash art",
-                    "Play silent backgrounds on Home when the window is active.",
-                    config.launcher.animate_artwork, Action::ToggleAnimation, cx,
-                ))
-                .child(rule())
-                .child(self.launcher_updates(cx))}
+            _ => body.child(
+                row()
+                    .items_start()
+                    .gap(r(1.))
+                    .child(self.sidebar(cx))
+                    .child(self.section_pane(cx).flex_1().min_w_0()),
+            ),
         };
         body
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = column().w(r(9.6)).gap(r(0.3));
+        for (section, name, symbol) in [
+            (Section::Game, "Game", icon!("gamepad-2", 1.4)),
+            (Section::Launch, "Launch", icon!("circle-play", 1.4)),
+            (Section::Appearance, "Appearance", icon!("monitor", 1.4)),
+            (Section::Updates, "Updates", icon!("refresh-cw", 1.4)),
+        ] {
+            let selected = self.section == section;
+            let color = rgb(if selected { YELLOW } else { LIGHT });
+            list = list.child(
+                button(name, name, Action::Section(section), cx)
+                    .w_full()
+                    .h(r(2.7))
+                    .pl(r(0.9))
+                    .gap(r(0.8))
+                    .justify_start()
+                    .text_color(color)
+                    .aria_selected(selected)
+                    .when(selected, |s| {
+                        s.font_weight(FontWeight::BOLD).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(r(0.26))
+                                .bg(rgb(YELLOW)),
+                        )
+                    })
+                    .child(symbol.text_color(color))
+                    .child(name),
+            );
+        }
+        list
+    }
+
+    /// The settings of the group chosen in the sidebar.
+    fn section_pane(&self, cx: &mut Context<Self>) -> Div {
+        let config = &self.config;
+        let pane = column().gap(r(0.9));
+        match self.section {
+            Section::Game => pane
+                .child(panel().child(picker(
+                    "Game folder",
+                    config.game_dir.as_deref(),
+                    "~/Games/Zenless",
+                    Action::Folder,
+                    cx,
+                )))
+                .child(self.voice_packs(cx)),
+            Section::Launch => pane
+                .child(
+                    panel()
+                        .child(picker(
+                            "Official launcher shortcut",
+                            config.official_shortcut.as_deref(),
+                            "Choose a trusted .desktop file",
+                            Action::Shortcut,
+                            cx,
+                        ))
+                        .child(small(
+                            "Play uses the official shortcut until you choose a Proton \
+                             executable or enable ZZMI.",
+                        ))
+                        .when(config.official_shortcut.is_some(), |s| {
+                            s.child(
+                                row().child(
+                                    pill(
+                                        "official",
+                                        "Open official launcher",
+                                        Action::Official,
+                                        cx,
+                                    )
+                                    .border_1()
+                                    .border_color(rgb(EDGE))
+                                    .child("Open official launcher"),
+                                ),
+                            )
+                        }),
+                )
+                .child(panel().child(self.game_options(cx))),
+            Section::Appearance => pane.child(
+                panel()
+                    .child(setting_switch(
+                        "refresh-art",
+                        "Update splash art",
+                        self.artwork.message.unwrap_or(
+                            "Check HoYoPlay for new Zenless Zone Zero artwork at startup.",
+                        ),
+                        config.launcher.refresh_artwork,
+                        Action::ToggleArtwork,
+                        cx,
+                    ))
+                    .child(rule())
+                    .child(setting_switch(
+                        "animate-art",
+                        "Animate splash art",
+                        "Play silent backgrounds on Home when the window is active.",
+                        config.launcher.animate_artwork,
+                        Action::ToggleAnimation,
+                        cx,
+                    )),
+            ),
+            Section::Updates => pane.child(panel().child(self.launcher_updates(cx))),
+        }
+    }
+
+    fn voice_packs(&self, cx: &mut Context<Self>) -> Div {
+        let section = panel().gap(r(0.55)).child(heading("Voice packs"));
+        let Some(installed) = &self.game.installed else {
+            return section.child(small("Choose the game folder to see its voice packs."));
+        };
+        let mut list = column();
+        for (index, (code, name)) in backend::VOICES.iter().enumerate() {
+            let present = installed.voice_packs.iter().any(|voice| voice == code);
+            list = list
+                .child(rule())
+                .child(row().h(r(2.9)).child(*name).child(if present {
+                    row()
+                        .gap(r(0.5))
+                        .text_color(rgb(YELLOW))
+                        .child(icon!("check", 1.05).text_color(rgb(YELLOW)))
+                        .child(strong(0.94).child("Installed"))
+                        .into_any_element()
+                } else {
+                    pill(
+                        ("voice", index),
+                        format!("Install {name} voices"),
+                        Action::Run(Operation::Voice(index)),
+                        cx,
+                    )
+                    .border_1()
+                    .border_color(rgb(EDGE))
+                    .child(icon!("download", 0.9))
+                    .child("Install")
+                    .into_any_element()
+                }));
+        }
+        section.child(list).child(small(
+            "Each language takes about 5 GB. You see the exact download before it starts. \
+             Installing also brings the game up to date.",
+        ))
     }
 
     fn launcher_updates(&self, cx: &mut Context<Self>) -> Div {
@@ -1195,7 +1449,7 @@ fn picker(
     action: Action,
     cx: &mut Context<Launcher>,
 ) -> Div {
-    let value = path.map_or_else(|| fallback.to_owned(), |p| p.display().to_string());
+    let value = path.map_or_else(|| fallback.to_owned(), tilde);
     column().gap(r(0.36)).child(title).child(
         button(title, title, action, cx)
             .w_full()
@@ -1510,9 +1764,9 @@ fn embedded_poster() -> AnyElement {
         .into_any_element()
 }
 
-fn backdrop(home: bool, proton: bool) -> Div {
+fn backdrop(home: bool, wide: bool) -> Div {
     let overlay = div().absolute().left_0().top_0().bottom_0();
-    if proton {
+    if wide {
         overlay.w_full().bg(gpui::linear_gradient(
             90.,
             gpui::linear_color_stop(rgba(0x080f_20f2), 0.48),
@@ -1529,6 +1783,39 @@ fn backdrop(home: bool, proton: bool) -> Div {
     }
 }
 
+impl Launcher {
+    /// Place a page's content beside the splash art, scrolling when the window is short.
+    fn content(&self, body: Div, home: bool, wide: bool, width: f32) -> Div {
+        div()
+            .absolute()
+            .left(px(width * 0.06))
+            .top(if home { r(2.8) } else { r(0.) })
+            .bottom_0()
+            .w(if home { r(19.4) } else { r(29.) })
+            .flex()
+            .flex_col()
+            .justify_center()
+            .when(wide, |s| s.left(r(4.7)).w(r(42.48)).justify_start())
+            .child(
+                div()
+                    // One scroll position per page and group, so each opens at the top.
+                    .id(if home {
+                        ElementId::from("main-scroll")
+                    } else {
+                        ElementId::from((
+                            "form-scroll",
+                            self.page as usize * 8 + self.section as usize,
+                        ))
+                    })
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .py_3()
+                    .when(wide, |s| s.py(r(2.1)))
+                    .child(body),
+            )
+    }
+}
+
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
@@ -1538,7 +1825,7 @@ impl Render for Launcher {
         w.set_rem_size(px(20. * scale));
         let home =
             self.page == Page::Home || (self.page == Page::Status && self.transfer.is_some());
-        let proton = self.page == Page::Proton;
+        let wide = matches!(self.page, Page::Proton | Page::General);
         let (splash, animate) = self.splash(w, cx);
         let body = if home {
             self.home(cx)
@@ -1548,7 +1835,7 @@ impl Render for Launcher {
             self.settings(cx)
         };
         let tools = self.window_controls(home, cx);
-        div()
+        drag_surface(cx)
             .id("body")
             .role(Role::Application)
             .aria_label("Zenless launcher")
@@ -1576,16 +1863,7 @@ impl Render for Launcher {
                         }
                     }),
             )
-            .child(backdrop(home, proton))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(r(3.4))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
-            )
+            .child(backdrop(home, wide))
             .child(div().absolute().top(r(1.)).right(r(1.4)).child(tools))
             .when(self.close_blocked, |s| {
                 s.child(
@@ -1600,31 +1878,6 @@ impl Render for Launcher {
                         .child(label("Stop the operation before closing.")),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .left(px(width * 0.06))
-                    .top(if home { r(2.8) } else { r(0.) })
-                    .bottom_0()
-                    .w(if home { r(19.4) } else { r(29.) })
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .when(proton, |s| s.left(r(4.7)).w(r(42.48)).justify_start())
-                    .child(
-                        div()
-                            // One scroll position per page, so long forms open at the top.
-                            .id(if home {
-                                ElementId::from("main-scroll")
-                            } else {
-                                ElementId::from(("form-scroll", self.page as usize))
-                            })
-                            .max_h_full()
-                            .overflow_y_scroll()
-                            .py_3()
-                            .when(proton, |s| s.py(r(2.1)))
-                            .child(body),
-                    ),
-            )
+            .child(self.content(body, home, wide, width))
     }
 }

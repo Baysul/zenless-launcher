@@ -326,7 +326,7 @@ pub fn find_existing(prefix: Option<&Path>) -> Vec<PathBuf> {
 }
 
 #[derive(Clone, Deserialize)]
-struct GhRelease {
+pub(crate) struct GhRelease {
     tag_name: String,
     #[serde(default)]
     body: Option<String>,
@@ -334,7 +334,7 @@ struct GhRelease {
 }
 
 impl GhRelease {
-    fn asset(&self, matches: impl Fn(&str) -> bool) -> Result<catalog::Asset> {
+    pub(crate) fn asset(&self, matches: impl Fn(&str) -> bool) -> Result<catalog::Asset> {
         let found = self
             .assets
             .iter()
@@ -375,7 +375,7 @@ fn zip_named(prefix: &'static str) -> impl Fn(&str) -> bool {
     move |name| name.starts_with(prefix) && name.to_ascii_lowercase().ends_with(".zip")
 }
 
-fn latest(repo: &str) -> Result<GhRelease> {
+pub(crate) fn latest(repo: &str) -> Result<GhRelease> {
     catalog::client(Duration::from_secs(30))?
         .get(format!(
             "https://api.github.com/repos/{repo}/releases/latest"
@@ -534,7 +534,7 @@ pub fn install_portable(root: &Path, progress: &install::Progress) -> Result<Str
 }
 
 /// Unpack a zip without letting any entry escape `into`.
-fn unzip(archive: &Path, into: &Path, progress: &install::Progress) -> Result<()> {
+pub(crate) fn unzip(archive: &Path, into: &Path, progress: &install::Progress) -> Result<()> {
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).context("The zip is damaged")?;
     progress.extracting(zip.len() as u64);
     fs::create_dir_all(into)?;

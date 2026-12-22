@@ -17,7 +17,7 @@ permissions:
 env:
   # Cargo.toml finds the updater at ../zenless-updater. Bump the commit to update it.
   UPDATER_REPO: Baysul/zenless-updater
-  UPDATER_REF: 961c0623a22d5c091a7b09d850bd77e75ad60b9e
+  UPDATER_REF: 801e525b148240462524de124606c23f0834f7b3
 
 jobs:
   build:
