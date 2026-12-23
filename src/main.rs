@@ -997,7 +997,12 @@ fn open_main_window(cx: &mut App) {
         let size = screen.bounds().size;
         (0.94 * f32::from(size.width).min(f32::from(size.height) * 16. / 9.)).min(1280.)
     });
-    let bounds = Bounds::centered(None, size(px(width), px(width * 9. / 16.)), cx);
+    let margin = ui::MARGIN * 2.;
+    let bounds = Bounds::centered(
+        None,
+        size(px(width) + margin, px(width * 9. / 16.) + margin),
+        cx,
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(800.), px(500.))),

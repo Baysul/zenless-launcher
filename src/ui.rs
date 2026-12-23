@@ -8,9 +8,9 @@ use crate::{
     transfer::Transfer,
 };
 use gpui::{
-    AnyElement, AssetSource, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Role, SharedString, Stateful, StyledImage, Window, div, img,
-    prelude::*, px, relative, rems as r, rgb, rgba, svg,
+    AnyElement, AssetSource, Context, Decorations, Div, Edges, ElementId, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Role, SharedString, Stateful, StyledImage,
+    Window, div, img, prelude::*, px, relative, rems as r, rgb, rgba, svg,
 };
 use std::{
     borrow::Cow,
@@ -1757,6 +1757,26 @@ fn back(cx: &mut Context<Launcher>) -> Stateful<Div> {
         .child("Back")
 }
 
+/// Invisible space around the window. `KWin` can leave a thin strip of a moving window's outer edge
+/// on the desktop. Nothing is drawn here, so there is nothing to leave behind.
+pub const MARGIN: Pixels = px(4.);
+
+/// The margin on each side. Sides against a screen edge or another tile have none.
+fn margins(w: &mut Window) -> Edges<Pixels> {
+    let Decorations::Client { tiling } = w.window_decorations() else {
+        w.set_client_inset(px(0.));
+        return Edges::default();
+    };
+    w.set_client_inset(MARGIN);
+    let side = |tiled| if tiled { px(0.) } else { MARGIN };
+    Edges {
+        top: side(tiling.top),
+        right: side(tiling.right),
+        bottom: side(tiling.bottom),
+        left: side(tiling.left),
+    }
+}
+
 fn embedded_poster() -> AnyElement {
     img("splash.webp")
         .size_full()
@@ -1818,9 +1838,10 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let margin = margins(w);
         let size = w.viewport_size();
-        let width = f32::from(size.width);
-        let height = f32::from(size.height);
+        let width = f32::from(size.width - margin.left - margin.right);
+        let height = f32::from(size.height - margin.top - margin.bottom);
         let scale = (width / 1672.).min(height / 941.).clamp(0.7, 1.5);
         w.set_rem_size(px(20. * scale));
         let home =
@@ -1835,7 +1856,7 @@ impl Render for Launcher {
             self.settings(cx)
         };
         let tools = self.window_controls(home, cx);
-        drag_surface(cx)
+        let window = drag_surface(cx)
             .id("body")
             .role(Role::Application)
             .aria_label("Zenless launcher")
@@ -1878,6 +1899,13 @@ impl Render for Launcher {
                         .child(label("Stop the operation before closing.")),
                 )
             })
-            .child(self.content(body, home, wide, width))
+            .child(self.content(body, home, wide, width));
+        div()
+            .size_full()
+            .pt(margin.top)
+            .pr(margin.right)
+            .pb(margin.bottom)
+            .pl(margin.left)
+            .child(window)
     }
 }
