@@ -155,7 +155,7 @@ fn cache_dir() -> Result<PathBuf> {
     Ok(root.join("zenless-launcher/artwork"))
 }
 
-fn load(refresh: bool, animate: bool, tx: &async_channel::Sender<Files>) -> Result<()> {
+fn load(animate: bool, tx: &async_channel::Sender<Files>) -> Result<()> {
     let dir = cache_dir()?;
     let index = dir.join("current.json");
     let cached = fs::read(&index)
@@ -177,9 +177,6 @@ fn load(refresh: bool, animate: bool, tx: &async_channel::Sender<Files>) -> Resu
     let mut poster = files.poster.clone();
     let video = files.video.clone();
     tx.send_blocking(files)?;
-    if !refresh {
-        return Ok(());
-    }
 
     fs::create_dir_all(&dir)?;
     let client = Client::builder()
@@ -238,12 +235,11 @@ impl Launcher {
         }
         self.artwork.loading = true;
         self.artwork.message = None;
-        let refresh = self.config.launcher.refresh_artwork;
         let animate = self.config.launcher.animate_artwork && !cx.reduce_motion();
         let (tx, rx) = async_channel::unbounded();
         let worker = cx
             .background_executor()
-            .spawn(async move { load(refresh, animate, &tx) });
+            .spawn(async move { load(animate, &tx) });
         cx.spawn(async move |view, cx| {
             while let Ok(files) = rx.recv().await {
                 if view
@@ -262,14 +258,12 @@ impl Launcher {
             let result = worker.await;
             let _ = view.update(cx, |this, cx| {
                 this.artwork.loading = false;
-                if refresh != this.config.launcher.refresh_artwork
-                    || animate != (this.config.launcher.animate_artwork && !cx.reduce_motion())
-                {
+                if animate != (this.config.launcher.animate_artwork && !cx.reduce_motion()) {
                     this.load_artwork(cx);
                 } else if let Err(error) = result {
                     eprintln!("Splash refresh failed: {error:#}");
                     this.artwork.message =
-                        Some("Refresh failed. Keeping the last available artwork.");
+                        Some("Could not get the latest splash art. Showing the last one.");
                 }
                 cx.notify();
             });

@@ -75,7 +75,6 @@ enum Action {
     ToggleZzmi,
     ToggleShaderCache,
     ToggleDx12,
-    ToggleArtwork,
     ToggleAnimation,
     ToggleAutoUpdate,
     CheckLauncher,
@@ -811,7 +810,7 @@ impl Launcher {
                 cx.notify();
             }
             Action::SetupZzmi => self.ensure_zzmi(cx),
-            Action::ToggleArtwork | Action::ToggleAnimation => self.launcher_option(a, cx),
+            Action::ToggleAnimation => self.toggle_animation(cx),
             Action::CheckLauncher => self.check_launcher(cx),
             Action::InstallLauncher => self.install_launcher(cx),
             Action::ToggleAutoUpdate => self.toggle_auto_update(cx),
@@ -830,15 +829,9 @@ impl Launcher {
 }
 
 impl Launcher {
-    fn launcher_option(&mut self, a: Action, cx: &mut Context<Self>) {
+    fn toggle_animation(&mut self, cx: &mut Context<Self>) {
         let mut next = self.config.clone();
-        match a {
-            Action::ToggleArtwork => next.launcher.refresh_artwork = !next.launcher.refresh_artwork,
-            Action::ToggleAnimation => {
-                next.launcher.animate_artwork = !next.launcher.animate_artwork;
-            }
-            _ => return,
-        }
+        next.launcher.animate_artwork = !next.launcher.animate_artwork;
         self.save_settings(next, cx);
         self.load_artwork(cx);
     }

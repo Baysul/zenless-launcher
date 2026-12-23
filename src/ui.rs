@@ -769,24 +769,16 @@ impl Launcher {
             Section::Appearance => pane.child(
                 panel()
                     .child(setting_switch(
-                        "refresh-art",
-                        "Update splash art",
-                        self.artwork.message.unwrap_or(
-                            "Check HoYoPlay for new Zenless Zone Zero artwork at startup.",
-                        ),
-                        config.launcher.refresh_artwork,
-                        Action::ToggleArtwork,
-                        cx,
-                    ))
-                    .child(rule())
-                    .child(setting_switch(
                         "animate-art",
                         "Animate splash art",
                         "Play silent backgrounds on Home when the window is active.",
                         config.launcher.animate_artwork,
                         Action::ToggleAnimation,
                         cx,
-                    )),
+                    ))
+                    .when_some(self.artwork.message, |s, problem| {
+                        s.child(small(problem).text_color(rgb(YELLOW)))
+                    }),
             ),
             Section::Updates => pane.child(panel().child(self.launcher_updates(cx))),
         }

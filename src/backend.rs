@@ -37,7 +37,6 @@ pub struct Settings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherSettings {
-    pub refresh_artwork: bool,
     pub animate_artwork: bool,
     pub auto_update: bool,
 }
@@ -45,7 +44,6 @@ pub struct LauncherSettings {
 impl Default for LauncherSettings {
     fn default() -> Self {
         Self {
-            refresh_artwork: true,
             animate_artwork: true,
             auto_update: true,
         }
