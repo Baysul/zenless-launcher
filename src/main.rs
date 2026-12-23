@@ -8,6 +8,7 @@ mod install;
 mod launch;
 mod manage;
 mod proton;
+mod scroll;
 mod self_update;
 mod text_input;
 mod transfer;
@@ -116,6 +117,7 @@ struct Launcher {
     focus: gpui::FocusHandle,
     /// Where the left button went down on empty space, until the window starts to move.
     drag_start: Option<gpui::Point<gpui::Pixels>>,
+    scroll: scroll::Scroll,
     artwork: artwork::Artwork,
     update: self_update::State,
     config: Settings,
@@ -212,6 +214,7 @@ impl Launcher {
         let mut launcher = Self {
             focus: cx.focus_handle(),
             drag_start: None,
+            scroll: scroll::Scroll::default(),
             artwork: artwork::Artwork::default(),
             update: self_update::State::Idle,
             config,

@@ -1910,33 +1910,48 @@ fn backdrop(home: bool, wide: bool) -> Div {
 impl Launcher {
     /// Place a page's content beside the splash art, scrolling when the window is short.
     fn content(&self, body: Div, home: bool, wide: bool, width: f32) -> Div {
-        div()
+        let left = if wide {
+            r(4.7).into()
+        } else {
+            px(width * 0.06).into()
+        };
+        let column = r(if wide {
+            42.48
+        } else if home {
+            19.4
+        } else {
+            29.
+        });
+        // Beside the cards on wide pages, below the title and clear of the window controls.
+        let thumb_top = r(if wide { 6.27 } else { 2.1 });
+        let page = div()
             .absolute()
-            .left(px(width * 0.06))
+            .left_0()
+            .right_0()
             .top(if home { r(2.8) } else { r(0.) })
             .bottom_0()
-            .w(if home { r(19.4) } else { r(29.) })
             .flex()
             .flex_col()
             .justify_center()
-            .when(wide, |s| s.left(r(4.7)).w(r(42.48)).justify_start())
+            .when(wide, Styled::justify_start)
             .child(
                 div()
-                    // One scroll position per page and group, so each opens at the top.
-                    .id(if home {
-                        ElementId::from("main-scroll")
-                    } else {
-                        ElementId::from((
-                            "form-scroll",
-                            self.page as usize * 8 + self.section as usize,
-                        ))
-                    })
+                    .id("page-scroll")
+                    .track_scroll(&self.scroll.handle)
+                    // As wide as the window, so the wheel also works over the splash art.
+                    .w_full()
                     .max_h_full()
                     .overflow_y_scroll()
                     .py_3()
                     .when(wide, |s| s.py(r(2.1)))
-                    .child(body),
-            )
+                    .pl(left)
+                    .child(body.w(column)),
+            );
+        div()
+            .absolute()
+            .size_full()
+            .child(page)
+            .child(self.scroll.overlay(left, column, thumb_top))
     }
 }
 
@@ -1951,6 +1966,8 @@ impl Render for Launcher {
         let home =
             self.page == Page::Home || (self.page == Page::Status && self.transfer.is_some());
         let wide = matches!(self.page, Page::Proton | Page::General);
+        self.scroll
+            .open((!home).then_some((self.page, self.section)));
         let (splash, animate) = self.splash(w, cx);
         let body = if home {
             self.home(cx)
