@@ -7336,6 +7336,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "console",
  "ctrlc",
  "fs2",
  "indicatif",
@@ -7343,7 +7344,6 @@ dependencies = [
  "md5",
  "mimalloc",
  "prost",
- "rayon",
  "reqwest",
  "serde",
  "serde_json",
