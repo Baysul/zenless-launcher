@@ -286,27 +286,26 @@ fn switch(
 }
 
 fn maintenance(update: bool, cx: &mut Context<Launcher>) -> Div {
-    let mut actions = row().w_full().when(!update, Styled::justify_around);
-    for (op, symbol) in [
-        (Operation::Check, icon!("shield-check", 1.95)),
-        (Operation::Update, icon!("download", 1.95)),
-        (Operation::Repair, icon!("wrench", 1.95)),
+    let mut actions = row().w_full().justify_around();
+    for (op, title, symbol) in [
+        (Operation::Check, "Check files", icon!("shield-check", 1.95)),
+        (Operation::Update, "Update", icon!("download", 1.95)),
     ] {
-        if op == Operation::Update && !update {
-            continue;
-        }
-        if op != Operation::Check {
+        if op == Operation::Update {
+            if !update {
+                continue;
+            }
             actions = actions.child(div().w(px(1.)).h(r(2.15)).bg(rgba(0xffff_ff90)));
         }
         actions = actions.child(
-            button(op.verb(), op.name(), Action::Run(op), cx)
+            button(op.verb(), title, Action::Run(op), cx)
                 .tab_index(if op == Operation::Check { 1 } else { 2 })
-                .w(r(5.55))
+                .w(r(8.))
                 .py(r(0.2))
                 .flex_col()
                 .gap(r(0.1))
                 .child(symbol)
-                .child(op.name()),
+                .child(title),
         );
     }
     column()
@@ -397,7 +396,7 @@ fn scan_progress(scan: &Transfer) -> Div {
         .child(row().child(small(rate)).child(small(eta)))
 }
 
-/// What a check compared, and which files differ when they can simply be repaired.
+/// What was compared, and what applying the plan would fix. An update's files are not listed.
 fn check_report(report: &backend::Report) -> Div {
     const SHOWN: usize = 4;
     let voices: Vec<_> = report
@@ -423,7 +422,7 @@ fn check_report(report: &backend::Report) -> Div {
     if !report.needs_update {
         return body;
     }
-    if report.installed_version.as_ref() == Some(&report.latest_version) {
+    if !backend::outdated(report) {
         let mut files = column().gap(r(0.2));
         for change in report.changes.iter().take(SHOWN) {
             let state = if change.missing { "Missing" } else { "Changed" };
@@ -452,6 +451,14 @@ fn check_report(report: &backend::Report) -> Div {
     }
     for problem in &report.metadata_problems {
         body = body.child(small(problem.clone()));
+    }
+    for group in &report.restored_groups {
+        body = body.child(small(format!(
+            "Restores {} ({} files, {})",
+            group.name,
+            group.files,
+            backend::bytes(group.bytes)
+        )));
     }
     body.child(label(format!(
         "Download {}   ·   Needs {} free space",
@@ -533,22 +540,27 @@ impl Launcher {
         if let Some(report) = &self.report {
             body = body.child(check_report(report));
         }
-        if let Some((plan, _)) = &self.prompt {
-            body = body.child(rule()).child(label(plan.clone())).child(
+        if let Some((report, _)) = &self.prompt {
+            let apply = match self.busy.map(|op| op.applying(report)) {
+                Some(Operation::Voice(_)) => "Install",
+                Some(op) => op.name(),
+                None => "Apply",
+            };
+            body = body.child(check_report(report)).child(
                 row()
                     .child(
-                        button("decline", "Decline", Action::No, cx)
+                        button("decline", "Not now", Action::No, cx)
                             .p_2()
-                            .child("Decline"),
+                            .child("Not now"),
                     )
                     .child(
-                        button("apply", "Apply this plan", Action::Yes, cx)
+                        button("apply", apply, Action::Yes, cx)
                             .px_4()
                             .py_2()
                             .bg(rgb(YELLOW))
                             .text_color(rgb(INK))
                             .rounded_full()
-                            .child(strong(1.).child("Apply this plan")),
+                            .child(strong(1.).child(apply)),
                     ),
             );
         } else if self.cancellation.is_some() {
@@ -559,22 +571,9 @@ impl Launcher {
                     .child("Stop operation"),
             );
         } else if self.free() {
-            let fix = self.report.as_ref().filter(|r| r.needs_update).map(|r| {
-                match &r.installed_version {
-                    Some(installed) if *installed != r.latest_version => Operation::Update,
-                    _ => Operation::Repair,
-                }
-            });
             body = body.child(
-                row().child(back(cx)).child(match fix {
-                    Some(op) => button("fix", op.name(), Action::Run(op), cx)
-                        .px_4()
-                        .py_2()
-                        .bg(rgb(YELLOW))
-                        .text_color(rgb(INK))
-                        .rounded_full()
-                        .child(strong(1.).child(op.name())),
-                    None => button(
+                row().child(back(cx)).child(
+                    button(
                         "setup",
                         "Launcher settings",
                         Action::Page(Page::General),
@@ -582,7 +581,7 @@ impl Launcher {
                     )
                     .p_2()
                     .child("Launcher settings"),
-                }),
+                ),
             );
         }
         body

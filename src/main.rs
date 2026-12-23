@@ -122,7 +122,7 @@ struct Launcher {
     selecting: bool,
     close_blocked: bool,
     external_pending: bool,
-    prompt: Option<(String, mpsc::SyncSender<bool>)>,
+    prompt: Option<(Report, mpsc::SyncSender<bool>)>,
     report: Option<Report>,
     headline: String,
     note: String,
@@ -155,6 +155,18 @@ enum Scan {
     Idle,
     Running,
     Queued,
+}
+
+/// What a check found wrong, as a headline.
+fn check_result(report: &Report) -> String {
+    if backend::outdated(report) {
+        return format!("Version {} is available", report.latest_version);
+    }
+    match report.missing_files + report.changed_files {
+        0 => "Installation needs repair".into(),
+        1 => "1 file needs repair".into(),
+        damaged => format!("{damaged} files need repair"),
+    }
 }
 
 impl Launcher {
@@ -391,7 +403,7 @@ impl Launcher {
                 let finished = matches!(&event, Event::Done(_));
                 if view
                     .update(cx, |state, cx| {
-                        state.handle(event, op);
+                        state.handle(event);
                         if finished {
                             state.refresh_game(cx);
                         }
@@ -422,7 +434,9 @@ impl Launcher {
         .detach();
     }
 
-    fn handle(&mut self, event: Event, op: Operation) {
+    fn handle(&mut self, event: Event) {
+        // An approved check becomes the repair or update it offered.
+        let Some(op) = self.busy else { return };
         match event {
             Event::Status(title, text) => {
                 if self.cancellation.is_some() {
@@ -430,21 +444,29 @@ impl Launcher {
                     self.note = text;
                 }
             }
-            Event::Plan(text, reply) => {
+            Event::Plan(report, reply) => {
                 if self.cancellation.is_none() {
                     let _ = reply.try_send(false);
                 } else {
-                    self.headline = format!("Review {} plan", op.verb());
-                    self.note = if let Operation::Voice(index) = op {
-                        format!(
+                    self.headline = if op == Operation::Check {
+                        check_result(&report)
+                    } else {
+                        format!("Review {} plan", op.verb())
+                    };
+                    self.note = match op {
+                        Operation::Voice(index) => format!(
                             "Adds {} voices and replaces any outdated game files. Keep the \
                              game closed.",
                             backend::VOICES[index].1
-                        )
-                    } else {
-                        "Keep the game closed. The updater will replace changed game files.".into()
+                        ),
+                        Operation::Check => "Nothing has been changed yet. Keep the game closed \
+                                             while its files are replaced."
+                            .into(),
+                        _ => "Keep the game closed. The updater will replace changed game files."
+                            .into(),
                     };
-                    self.prompt = Some((text, reply));
+                    self.game.latest = Some(report.latest_version.clone());
+                    self.prompt = Some((report, reply));
                 }
             }
             Event::Done(result) => {
@@ -457,18 +479,11 @@ impl Launcher {
                 self.scanning = None;
                 let stopped = self.cancellation.take().is_none();
                 match result {
-                    Ok(Outcome::Checked(r)) => {
-                        let damaged = r.missing_files + r.changed_files;
-                        self.headline = if !r.needs_update {
+                    Ok(Outcome::Checked(r) | Outcome::Unchanged(r)) => {
+                        self.headline = if op == Operation::Check {
                             "All files are correct".into()
-                        } else if r.installed_version.as_ref() != Some(&r.latest_version) {
-                            format!("Version {} is available", r.latest_version)
-                        } else if damaged == 0 {
-                            "Installation needs repair".into()
-                        } else if damaged == 1 {
-                            "1 file needs repair".into()
                         } else {
-                            format!("{damaged} files need repair")
+                            "No changes needed".into()
                         };
                         self.note = "Compared your installed files with the official release. \
                                      Nothing was changed."
@@ -488,13 +503,13 @@ impl Launcher {
                             format!("Every file matches version {}.", r.latest_version)
                         };
                     }
-                    Ok(Outcome::Unchanged(r)) => {
-                        self.headline = "No changes needed".into();
-                        self.note = format!("Installation matches {}.", r.latest_version);
-                    }
                     Ok(Outcome::Declined(_)) => {
-                        self.headline = "Plan declined".into();
-                        self.note = "The plan was not applied.".into();
+                        self.headline = "Nothing was changed".into();
+                        self.note = if op == Operation::Check {
+                            "Run Check files again when you want to fix this.".into()
+                        } else {
+                            "The plan was not applied.".into()
+                        };
                     }
                     Err(e) => {
                         self.headline = if stopped {
@@ -502,13 +517,17 @@ impl Launcher {
                         } else {
                             format!("{} failed", op.name())
                         };
-                        self.note = if stopped
-                            && op != Operation::Check
-                            && e.root_cause().to_string().starts_with("Interrupted")
-                        {
-                            format!("Run {} again to reuse verified download data.", op.name())
-                        } else {
-                            format!("{e:#}")
+                        let interrupted =
+                            stopped && e.root_cause().to_string().starts_with("Interrupted");
+                        self.note = match op {
+                            Operation::Check if interrupted => "Nothing was changed.".into(),
+                            Operation::Repair if interrupted => {
+                                "Run Check files again to reuse verified download data.".into()
+                            }
+                            _ if interrupted => {
+                                format!("Run {} again to reuse verified download data.", op.name())
+                            }
+                            _ => format!("{e:#}"),
                         };
                     }
                 }
@@ -674,8 +693,11 @@ impl Launcher {
             return;
         }
         if matches!(a, Action::Yes | Action::No) {
-            if let Some((_, reply)) = self.prompt.take() {
+            if let Some((report, reply)) = self.prompt.take() {
                 let yes = matches!(a, Action::Yes);
+                if yes {
+                    self.busy = self.busy.map(|op| op.applying(&report));
+                }
                 let _ = reply.try_send(yes);
                 self.headline = if yes {
                     "Applying verified plan"

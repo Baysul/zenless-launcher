@@ -142,8 +142,10 @@ impl GameInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
+    /// Check every file, then offer to fix what is wrong without checking again.
     Check,
     Update,
+    /// Fixing what a check found, once that is approved.
     Repair,
     /// Add the voice language at this position in `VOICES`.
     Voice(usize),
@@ -165,21 +167,29 @@ impl Operation {
             Self::Voice(_) => "voice pack",
         }
     }
+    /// What applying this operation's plan does to the game.
+    pub fn applying(self, report: &Report) -> Self {
+        match self {
+            Self::Check if outdated(report) => Self::Update,
+            Self::Check => Self::Repair,
+            other => other,
+        }
+    }
 }
 
 impl From<Operation> for Mode {
     fn from(value: Operation) -> Self {
         match value {
-            Operation::Check => Self::Check,
+            // Repair plans before it asks, so declining makes it a plain check.
+            Operation::Check | Operation::Repair => Self::Repair,
             Operation::Update | Operation::Voice(_) => Self::Update,
-            Operation::Repair => Self::Repair,
         }
     }
 }
 
 pub enum Event {
     Status(String, String),
-    Plan(String, mpsc::SyncSender<bool>),
+    Plan(Report, mpsc::SyncSender<bool>),
     Done(Result<Outcome>),
 }
 
@@ -204,11 +214,11 @@ pub fn start(
                 let (title, text) = match progress {
                 Progress::Fetching => ("Fetching release metadata".into(), "Contacting the official release service.".into()),
                 Progress::Checking { installed_version,latest_version, .. } => ("Checking installed files".into(),format!("Installed: {}  /  Latest: {latest_version}. Checking the local files and reusable download data.",installed_version.as_deref().unwrap_or("Unknown"))),
-                Progress::Applying => (format!("Applying {} plan",op.verb()),"Keep the game closed. The updater is verifying and replacing official files.".into()),
+                Progress::Applying => ("Installing official files".into(),"Keep the game closed. The updater is verifying and replacing official files.".into()),
             };
                 let _ = tx.send_blocking(Event::Status(title, text));
             },
-            |report| Ok(request_confirmation(&tx, describe(report))),
+            |report| Ok(request_confirmation(&tx, report.clone())),
         );
         let _ = tx.send_blocking(Event::Done(result));
     });
@@ -228,58 +238,22 @@ fn options(op: Operation, dir: Option<PathBuf>) -> Result<Options> {
     Ok(options)
 }
 
-fn request_confirmation(tx: &Sender<Event>, plan: String) -> bool {
+fn request_confirmation(tx: &Sender<Event>, plan: Report) -> bool {
     let (answer, rx) = mpsc::sync_channel(1);
     tx.send_blocking(Event::Plan(plan, answer)).is_ok() && rx.recv().unwrap_or(false)
+}
+
+/// The installed version is known and is not the latest.
+pub fn outdated(report: &Report) -> bool {
+    report
+        .installed_version
+        .as_ref()
+        .is_some_and(|installed| *installed != report.latest_version)
 }
 
 /// Changed files are staged in full before they replace the old ones, plus a 64 MiB reserve.
 pub fn space_needed(report: &Report) -> u64 {
     report.staging_bytes.saturating_add(64 << 20)
-}
-
-/// Files named in a plan. More would push its buttons out of view.
-const PLANNED_FILES: usize = 4;
-
-fn describe(report: &Report) -> String {
-    use std::fmt::Write as _;
-    let mut text = format!(
-        "Installed: {}    Latest: {}\n{} missing · {} changed\nDownload: {}    Free space needed: {}",
-        report.installed_version.as_deref().unwrap_or("Unknown"),
-        report.latest_version,
-        report.missing_files,
-        report.changed_files,
-        bytes(report.download_bytes),
-        bytes(space_needed(report))
-    );
-    for problem in &report.metadata_problems {
-        let _ = write!(text, "\nMetadata: {problem}");
-    }
-    for group in &report.restored_groups {
-        let _ = write!(
-            text,
-            "\nRestore installed resource group: {} ({} files, {})",
-            group.name,
-            group.files,
-            bytes(group.bytes)
-        );
-    }
-    for change in report.changes.iter().take(PLANNED_FILES) {
-        let _ = write!(
-            text,
-            "\n{}  {}",
-            if change.missing { "Missing" } else { "Changed" },
-            change.path
-        );
-    }
-    if report.changes.len() > PLANNED_FILES {
-        let _ = write!(
-            text,
-            "\n… and {} more",
-            report.changes.len() - PLANNED_FILES
-        );
-    }
-    text
 }
 
 pub fn official_shortcut(path: &Path) -> Result<()> {
@@ -313,12 +287,15 @@ mod tests {
     fn approval_is_an_explicit_reply() {
         for decision in [true, false] {
             let (tx, rx) = async_channel::unbounded();
-            let worker =
-                thread::spawn(move || request_confirmation(&tx, "Example repair plan".into()));
+            let plan = Report {
+                latest_version: "3.1.0".into(),
+                ..Report::default()
+            };
+            let worker = thread::spawn(move || request_confirmation(&tx, plan));
             let Event::Plan(plan, reply) = rx.recv_blocking().unwrap() else {
                 panic!("missing plan")
             };
-            assert_eq!(plan, "Example repair plan");
+            assert_eq!(plan.latest_version, "3.1.0");
             reply.send(decision).unwrap();
             assert_eq!(worker.join().unwrap(), decision);
         }
@@ -327,13 +304,13 @@ mod tests {
     #[test]
     fn lost_ui_never_confirms() {
         let (tx, rx) = async_channel::unbounded();
-        let worker = thread::spawn(move || request_confirmation(&tx, "Example plan".into()));
+        let worker = thread::spawn(move || request_confirmation(&tx, Report::default()));
         let event = rx.recv_blocking().unwrap();
         drop(event);
         assert!(!worker.join().unwrap());
         let (tx, rx) = async_channel::unbounded();
         drop(rx);
-        assert!(!request_confirmation(&tx, String::new()));
+        assert!(!request_confirmation(&tx, Report::default()));
     }
 
     #[test]

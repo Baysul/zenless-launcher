@@ -3,7 +3,7 @@
 An unofficial Linux launcher for Zenless Zone Zero (Global).
 
 - Play the game through Proton, and install or update Proton builds
-- Update, check and repair the game, and add voice packs
+- Update the game, check and repair its files in one step, and add voice packs
 - Use mods with ZZMI, which is set up for you
 
 You need an existing copy of the game. The launcher can't install it from scratch.
