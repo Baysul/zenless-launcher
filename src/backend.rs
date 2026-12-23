@@ -37,6 +37,8 @@ pub struct Settings {
     /// Run the game through `game-performance` from `CachyOS` when it is installed.
     pub game_performance: bool,
     pub mangohud: bool,
+    /// Show the game as the user's Discord status. Off by default, because others can see it.
+    pub discord_status: bool,
     pub launch_args: Vec<String>,
     pub environment: std::collections::BTreeMap<String, String>,
     pub launcher: LauncherSettings,
@@ -72,6 +74,7 @@ impl Default for Settings {
             dx12: false,
             game_performance: true,
             mangohud: false,
+            discord_status: false,
             launch_args: Vec::new(),
             environment: std::collections::BTreeMap::new(),
             launcher: LauncherSettings::default(),

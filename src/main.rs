@@ -3,6 +3,7 @@ mod artwork;
 mod backend;
 mod catalog;
 mod desktop;
+mod discord;
 mod install;
 mod launch;
 mod manage;
@@ -81,6 +82,7 @@ enum Action {
     KeepXxmi,
     ToggleGamePerformance,
     ToggleMangoHud,
+    ToggleDiscord,
     ToggleAnimation,
     ToggleAutoUpdate,
     CheckLauncher,
@@ -634,6 +636,8 @@ impl Launcher {
                         }
                         let umu = umu::ensure(&say)?;
                         let mut cmd = config.play_command(&umu)?;
+                        // Kept until every program in the prefix has exited.
+                        let _status = config.discord_status.then(discord::Status::start);
                         return config.run_game(&mut cmd, &umu, &say);
                     }
                     _ => config.shortcut_command()?,
@@ -882,6 +886,7 @@ impl Launcher {
             | Action::KeepXxmi
             | Action::ToggleGamePerformance
             | Action::ToggleMangoHud
+            | Action::ToggleDiscord
             | Action::AddEnv
             | Action::RemoveEnv(_) => self.game_option(a, cx),
             Action::UseXxmi(index) => {
@@ -938,6 +943,11 @@ impl Launcher {
             Action::ToggleMangoHud => {
                 let mut next = self.config.clone();
                 next.mangohud = !next.mangohud;
+                self.save_settings(next, cx);
+            }
+            Action::ToggleDiscord => {
+                let mut next = self.config.clone();
+                next.discord_status = !next.discord_status;
                 self.save_settings(next, cx);
             }
             Action::AddEnv => self.add_env(cx),

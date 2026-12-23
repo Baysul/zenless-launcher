@@ -1050,6 +1050,15 @@ impl Launcher {
                 Action::ToggleMangoHud,
                 cx,
             ))
+            .child(setting_switch(
+                "discord-status",
+                "Discord status",
+                "Shows Zenless Zone Zero and its icon on your Discord profile while you play. \
+                 Closing the launcher removes it.",
+                config.discord_status,
+                Action::ToggleDiscord,
+                cx,
+            ))
             .child(args)
             .child(env)
     }
