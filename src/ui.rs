@@ -1,6 +1,7 @@
 //! Native GPUI layout. Only the illustration and transparent wordmark are bitmaps.
 use crate::{
-    Action, Launcher, Operation, Page, Section, TabNext, TabPrevious, backend,
+    Action, Launcher, Operation, Page, Section, TabNext, TabPrevious,
+    backend::{self, InstallTarget},
     catalog::{self, Manager},
     install::{Progress, Stage},
     manage::{Job, JobKind},
@@ -199,10 +200,10 @@ fn button(
 }
 
 fn hero(title: &'static str, action: Action, cx: &mut Context<Launcher>) -> Div {
-    let symbol = if matches!(action, Action::Pause(true)) {
-        icon!("pause", 2.54)
-    } else {
-        icon!("play", 2.54)
+    let symbol = match action {
+        Action::Pause(true) => icon!("pause", 2.54),
+        Action::Page(_) => icon!("download", 1.6),
+        _ => icon!("play", 2.54),
     };
     div().rounded_full().bg(rgb(0x0004_060b)).pb(r(0.42)).child(
         button(title, title, action, cx)
@@ -314,12 +315,25 @@ fn maintenance(update: bool, cx: &mut Context<Launcher>) -> Div {
         .child(actions)
 }
 
+/// Shown on Home in place of Play while there is no game to play.
+fn new_install(target: InstallTarget, cx: &mut Context<Launcher>) -> Div {
+    let (title, text) = match target {
+        InstallTarget::New => ("Install", "The game is not installed yet."),
+        InstallTarget::Unfinished => ("Continue", "An earlier install is not finished."),
+    };
+    column()
+        .gap(r(0.85))
+        .child(hero(title, Action::Page(Page::Install), cx))
+        .child(row().justify_center().child(label(text)))
+}
+
 fn download(transfer: &Transfer, op: Option<Operation>, cx: &mut Context<Launcher>) -> Div {
     let paused = transfer.progress.paused;
     let title = match op {
         _ if paused => "Download paused",
         Some(Operation::Repair) => "Repairing files",
         Some(Operation::Voice(_)) => "Downloading voices",
+        Some(Operation::Install(_)) => "Downloading game",
         _ => "Downloading update",
     };
     let percent = transfer.percent();
@@ -396,14 +410,37 @@ fn scan_progress(scan: &Transfer) -> Div {
         .child(row().child(small(rate)).child(small(eta)))
 }
 
-/// What was compared, and what applying the plan would fix. An update's files are not listed.
-fn check_report(report: &backend::Report) -> Div {
-    const SHOWN: usize = 4;
-    let voices: Vec<_> = report
+fn voice_names(report: &backend::Report) -> Option<Div> {
+    let names: Vec<_> = report
         .voice_packs
         .iter()
         .map(|code| backend::voice_name(code))
         .collect();
+    (!names.is_empty()).then(|| label(format!("Voice packs: {}", names.join(", "))))
+}
+
+fn download_size(report: &backend::Report) -> Div {
+    label(format!(
+        "Download {}   ·   Needs {} free space",
+        backend::bytes(report.download_bytes),
+        backend::bytes(backend::space_needed(report))
+    ))
+}
+
+/// What installing the game downloads, and where it goes.
+fn install_report(report: &backend::Report) -> Div {
+    column()
+        .gap(r(0.86))
+        .child(rule())
+        .child(format!("Version   {}", report.latest_version))
+        .child(label(format!("Folder: {}", tilde(&report.game_dir))))
+        .children(voice_names(report))
+        .child(download_size(report))
+}
+
+/// What was compared, and what applying the plan would fix. An update's files are not listed.
+fn check_report(report: &backend::Report) -> Div {
+    const SHOWN: usize = 4;
     let mut body = column()
         .gap(r(0.86))
         .child(rule())
@@ -415,10 +452,8 @@ fn check_report(report: &backend::Report) -> Div {
         .child(label(format!(
             "{} checked  ·  {} missing  ·  {} changed",
             report.files_checked, report.missing_files, report.changed_files
-        )));
-    if !voices.is_empty() {
-        body = body.child(label(format!("Voice packs: {}", voices.join(", "))));
-    }
+        )))
+        .children(voice_names(report));
     if !report.needs_update {
         return body;
     }
@@ -460,17 +495,19 @@ fn check_report(report: &backend::Report) -> Div {
             backend::bytes(group.bytes)
         )));
     }
-    body.child(label(format!(
-        "Download {}   ·   Needs {} free space",
-        backend::bytes(report.download_bytes),
-        backend::bytes(backend::space_needed(report))
-    )))
+    body.child(download_size(report))
 }
 
 impl Launcher {
     fn home(&self, cx: &mut Context<Self>) -> Div {
         let actions = if let Some(transfer) = &self.transfer {
             download(transfer, self.busy, cx)
+        } else if let Some(target) = self
+            .game
+            .install_target()
+            .filter(|_| self.config.plays_directly())
+        {
+            new_install(target, cx)
         } else {
             maintenance(self.game.update_available(), cx)
         };
@@ -546,7 +583,12 @@ impl Launcher {
                 Some(op) => op.name(),
                 None => "Apply",
             };
-            body = body.child(check_report(report)).child(
+            let details = if let Some(Operation::Install(_)) = self.busy {
+                install_report(report)
+            } else {
+                check_report(report)
+            };
+            body = body.child(details).child(
                 row()
                     .child(
                         button("decline", "Not now", Action::No, cx)
@@ -632,6 +674,7 @@ impl Launcher {
         // These pages use the wide frame and its larger title.
         let wide = matches!(self.page, Page::Proton | Page::General);
         let title = match self.page {
+            Page::Install => "Install the game",
             Page::Proton => "Proton settings",
             Page::Downloads => "Download Proton",
             Page::Zzmi => "ZZMI settings",
@@ -670,6 +713,7 @@ impl Launcher {
                 s.child(label(self.note.clone()).text_color(rgb(YELLOW)))
             });
         body = match self.page {
+            Page::Install => self.install_page(body, cx),
             Page::Proton => self.proton_builds(body, cx),
             Page::Downloads => self.downloads(body, cx),
             Page::Zzmi => self.zzmi_page(body, cx),
@@ -737,7 +781,7 @@ impl Launcher {
                             Action::Folder,
                             cx,
                         ))
-                        .children(self.game_folder_state()),
+                        .children(self.game_folder_state(cx)),
                 )
                 .child(self.voice_packs(cx)),
             Section::Launch => pane
@@ -789,27 +833,103 @@ impl Launcher {
         }
     }
 
-    /// Whether the chosen folder holds the game. Nothing until it has been checked.
-    fn game_folder_state(&self) -> Option<Div> {
-        let line = row().justify_start().gap(r(0.4));
-        if let Some(problem) = &self.game.problem {
-            return Some(
-                column()
-                    .gap(r(0.3))
+    /// Where to install the game, and which parts of it.
+    fn install_page(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        let new = self.config.new_install;
+        let folder = panel().gap(r(0.5)).child(picker(
+            "Game folder",
+            self.config.game_dir.as_deref(),
+            "~/Games/Zenless",
+            Action::Folder,
+            cx,
+        ));
+        let target = match &self.game.install {
+            Some(Ok(target)) => *target,
+            Some(Err(problem)) => return body.child(folder.child(alert_line(problem))),
+            // The folder holds the game, or is still being looked at.
+            None => return body.child(folder.children(self.game_folder_state(cx))),
+        };
+        let (title, hint) = match target {
+            InstallTarget::New => (
+                "Install",
+                "Already have the game? Choose the folder it is in instead.",
+            ),
+            InstallTarget::Unfinished => (
+                "Continue",
+                "An earlier install is not finished. What it downloaded is used again.",
+            ),
+        };
+        let mut voices = panel().gap(r(0.55)).child(heading("Voice packs"));
+        for (index, (code, name)) in backend::VOICES.iter().enumerate() {
+            voices = voices.child(row().child(*name).child(switch(
+                code,
+                &format!("{name} voices"),
+                new.voices[index],
+                Action::ToggleInstallVoice(index),
+                cx,
+            )));
+        }
+        body.child(folder.child(small(hint)))
+            .child(voices.child(small(
+                "Each language takes about 5 GB. You can add more after installing.",
+            )))
+            .child(panel().child(setting_switch(
+                "install-full",
+                "Optional content",
+                "About 18 GB that the game would otherwise download later.",
+                new.full,
+                Action::ToggleInstallFull,
+                cx,
+            )))
+            .child(
+                row()
+                    .gap(r(1.))
                     .child(
-                        line.child(icon!("circle-alert", 0.95).text_color(rgb(ALERT)))
-                            .child(
-                                small(problem.clone())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(rgb(ALERT)),
-                            ),
+                        small("You see the exact size before the download starts.")
+                            .flex_1()
+                            .min_w_0(),
                     )
-                    .child(small(
-                        "You can keep this folder and fix it later. Play works once it holds \
-                         the game.",
-                    )),
+                    .child(
+                        button(
+                            "install-game",
+                            title,
+                            Action::Run(Operation::Install(new)),
+                            cx,
+                        )
+                        .px_4()
+                        .py_2()
+                        .rounded_full()
+                        .bg(rgb(YELLOW))
+                        .text_color(rgb(INK))
+                        .child(icon!("download", 1.1).text_color(rgb(INK)))
+                        .child(strong(1.).child(title)),
+                    ),
+            )
+    }
+
+    /// Whether the chosen folder holds the game. Nothing until it has been checked.
+    fn game_folder_state(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(target) = self.game.install_target() {
+            let (text, title) = match target {
+                InstallTarget::New => ("The game is not installed here.", "Install"),
+                InstallTarget::Unfinished => {
+                    ("The game is not completely installed here.", "Continue")
+                }
+            };
+            return Some(
+                row().gap(r(0.6)).child(small(text)).child(
+                    pill("install-game", title, Action::Page(Page::Install), cx)
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .child(icon!("download", 0.9))
+                        .child(title),
+                ),
             );
+        }
+        if let Some(problem) = &self.game.problem {
+            return Some(column().gap(r(0.3)).child(alert_line(problem)).child(small(
+                "To install the game, choose an empty folder. You can also keep this one and fix it later.",
+            )));
         }
         let installed = self.game.installed.as_ref()?;
         let found = installed.version.as_ref().map_or_else(
@@ -817,7 +937,10 @@ impl Launcher {
             |version| format!("Found version {version}."),
         );
         Some(
-            line.child(icon!("check", 0.95).text_color(rgb(YELLOW)))
+            row()
+                .justify_start()
+                .gap(r(0.4))
+                .child(icon!("check", 0.95).text_color(rgb(YELLOW)))
                 .child(small(found)),
         )
     }
@@ -1814,6 +1937,14 @@ fn confirm_row(base: Div, tool: &proton::Tool, selected: bool, cx: &mut Context<
         .child(build_action("remove-keep", "Keep", Action::KeepTool, cx).child("Keep"))
 }
 
+fn alert_line(problem: &str) -> Div {
+    row()
+        .justify_start()
+        .gap(r(0.4))
+        .child(icon!("circle-alert", 0.95).text_color(rgb(ALERT)))
+        .child(small(problem).flex_1().min_w_0().text_color(rgb(ALERT)))
+}
+
 /// A labelled switch with a short explanation underneath.
 fn setting_switch(
     id: &'static str,
@@ -1835,7 +1966,7 @@ fn setting_switch(
 }
 
 /// Show paths under the home folder as `~/…`.
-fn tilde(path: &Path) -> String {
+pub fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) => format!("~/{}", rest.display()),

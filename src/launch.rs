@@ -69,6 +69,11 @@ impl Settings {
             .replace("Proton - Experimental", "Proton Experimental")
     }
 
+    /// Whether Play starts the game itself, rather than the official launcher's shortcut.
+    pub fn plays_directly(&self) -> bool {
+        self.official_shortcut.is_none() || self.proton.is_some() || self.zzmi_enabled
+    }
+
     pub fn game_path(&self) -> Result<PathBuf> {
         self.game_dir
             .clone()

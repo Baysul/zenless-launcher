@@ -2,11 +2,10 @@
 
 An unofficial Linux launcher for Zenless Zone Zero (Global).
 
-- Play the game through Proton, and install or update Proton builds
+- Install the game, or use a copy you already have
+- Play it through Proton, and install or update Proton builds
 - Update the game, check and repair its files in one step, and add voice packs
 - Use mods with ZZMI, which is set up for you
-
-You need an existing copy of the game. The launcher can't install it from scratch.
 
 ## Install
 
@@ -21,7 +20,13 @@ It adds itself to your applications menu and keeps itself up to date.
 
 The game runs through [umu](https://github.com/Open-Wine-Components/umu-launcher), as in Lutris. The launcher downloads umu if you don't have it. The first time you play, umu may also download the Steam runtime (about 175 MB).
 
-If your game isn't in `~/Games/Zenless`, choose its folder in the launcher settings. For animated backgrounds, install `ffmpeg`.
+For animated backgrounds, install `ffmpeg`.
+
+## Get the game
+
+Press **Install** on the home screen, then choose a folder and the voice languages you want. You need about 76 GB of free space. You can pause the download, or stop it and continue later.
+
+If you already have the game, choose its folder in the launcher settings instead. The launcher finds it by itself in `~/Games/Zenless`.
 
 ## Mods
 

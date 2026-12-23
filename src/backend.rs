@@ -11,7 +11,8 @@ use std::{
     thread,
 };
 pub use zenless_updater::{
-    Cancellation, Installation, Outcome, Report, installation, latest_version,
+    Cancellation, InstallTarget, Installation, Outcome, Report, install_target, installation,
+    latest_version,
 };
 use zenless_updater::{Mode, Options, Progress};
 
@@ -23,6 +24,8 @@ use zenless_updater::{Mode, Options, Progress};
 )]
 pub struct Settings {
     pub game_dir: Option<PathBuf>,
+    /// Kept so that an unfinished install continues with the same choices.
+    pub new_install: NewInstall,
     pub official_shortcut: Option<PathBuf>,
     pub manager_folder: Option<PathBuf>,
     pub proton: Option<PathBuf>,
@@ -64,6 +67,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             game_dir: None,
+            new_install: NewInstall::default(),
             official_shortcut: None,
             manager_folder: None,
             proton: None,
@@ -144,16 +148,56 @@ pub fn voice_name(code: &str) -> &str {
         .map_or(code, |(_, name)| name)
 }
 
+/// What to download when the game is installed from scratch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewInstall {
+    /// One for each language in `VOICES`.
+    pub voices: [bool; VOICES.len()],
+    /// Include the content that the game would otherwise download later.
+    pub full: bool,
+}
+
+impl Default for NewInstall {
+    fn default() -> Self {
+        Self {
+            voices: VOICES.map(|(code, _)| code == "en-us"),
+            full: false,
+        }
+    }
+}
+
 /// What is known about the game without checking its files.
 #[derive(Clone, Debug, Default)]
 pub struct GameInfo {
     pub installed: Option<Installation>,
     /// Why the game folder cannot be used, if it cannot.
     pub problem: Option<String>,
+    /// Whether the game can be installed into a folder that cannot be used, or why not.
+    pub install: Option<Result<InstallTarget, String>>,
     pub latest: Option<String>,
 }
 
 impl GameInfo {
+    /// Look at what is in the game folder. This does not find out the latest version.
+    pub fn read(dir: &Path) -> Self {
+        match game_folder(dir) {
+            Ok(installed) => Self {
+                installed: Some(installed),
+                ..Self::default()
+            },
+            Err(problem) => Self {
+                problem: Some(format!("{problem:#}")),
+                install: Some(install_target(Some(dir.into())).map_err(|e| format!("{e:#}"))),
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn install_target(&self) -> Option<InstallTarget> {
+        self.install.as_ref()?.as_ref().ok().copied()
+    }
+
     pub fn update_available(&self) -> bool {
         let installed = self.installed.as_ref().and_then(|i| i.version.as_ref());
         installed.is_some() && self.latest.is_some() && installed != self.latest.as_ref()
@@ -187,6 +231,8 @@ pub enum Operation {
     Repair,
     /// Add the voice language at this position in `VOICES`.
     Voice(usize),
+    /// Download the whole game into a new folder, or continue doing so.
+    Install(NewInstall),
 }
 impl Operation {
     pub fn name(self) -> &'static str {
@@ -195,6 +241,7 @@ impl Operation {
             Self::Update => "Update",
             Self::Repair => "Repair",
             Self::Voice(_) => "Voice pack install",
+            Self::Install(_) => "Install",
         }
     }
     pub fn verb(self) -> &'static str {
@@ -203,6 +250,7 @@ impl Operation {
             Self::Update => "update",
             Self::Repair => "repair",
             Self::Voice(_) => "voice pack",
+            Self::Install(_) => "install",
         }
     }
     /// What applying this operation's plan does to the game.
@@ -221,6 +269,7 @@ impl From<Operation> for Mode {
             // Repair plans before it asks, so declining makes it a plain check.
             Operation::Check | Operation::Repair => Self::Repair,
             Operation::Update | Operation::Voice(_) => Self::Update,
+            Operation::Install(_) => Self::Install,
         }
     }
 }
@@ -238,6 +287,7 @@ pub fn start(
 ) -> async_channel::Receiver<Event> {
     let (tx, rx) = async_channel::unbounded();
     thread::spawn(move || {
+        let installing = matches!(op, Operation::Install(_));
         let options = match options(op, dir) {
             Ok(options) => options,
             Err(error) => {
@@ -250,6 +300,8 @@ pub fn start(
             cancel,
             |progress| {
                 let (title, text) = match progress {
+                Progress::Checking { latest_version, .. } if installing => ("Preparing the download".into(), format!("Version {latest_version}. Looking for data from an earlier download.")),
+                Progress::Applying if installing => ("Starting the download".into(), "Files are verified as they arrive and put in place at the end.".into()),
                 Progress::Fetching => ("Fetching release metadata".into(), "Contacting the official release service.".into()),
                 Progress::Checking { installed_version,latest_version, .. } => ("Checking installed files".into(),format!("Installed: {}  /  Latest: {latest_version}. Checking the local files and reusable download data.",installed_version.as_deref().unwrap_or("Unknown"))),
                 Progress::Applying => ("Installing official files".into(),"Keep the game closed. The updater is verifying and replacing official files.".into()),
@@ -265,13 +317,21 @@ pub fn start(
 
 fn options(op: Operation, dir: Option<PathBuf>) -> Result<Options> {
     let mut options = Options::new(op.into(), dir);
-    if let Operation::Voice(index) = op {
-        // The updater maintains exactly the languages it is given, so keep the others.
-        options.voice = installation(options.game_dir.clone())?.voice_packs;
-        let added = VOICES[index].0;
-        if !options.voice.iter().any(|voice| voice == added) {
-            options.voice.push(added.to_owned());
+    match op {
+        Operation::Voice(index) => {
+            // The updater maintains exactly the languages it is given, so keep the others.
+            options.voice = installation(options.game_dir.clone())?.voice_packs;
+            let added = VOICES[index].0;
+            if !options.voice.iter().any(|voice| voice == added) {
+                options.voice.push(added.to_owned());
+            }
         }
+        Operation::Install(new) => {
+            options.full = new.full;
+            let chosen = VOICES.iter().zip(new.voices).filter(|(_, chosen)| *chosen);
+            options.voice = chosen.map(|((code, _), _)| (*code).to_owned()).collect();
+        }
+        _ => {}
     }
     Ok(options)
 }

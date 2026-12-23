@@ -37,6 +37,8 @@ const GAME_RUNNING: (&str, &str) = ("Game running", "Waiting for the game to exi
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum Page {
     Home,
+    /// Choose where and what to install when there is no game yet.
+    Install,
     General,
     Proton,
     Downloads,
@@ -56,6 +58,9 @@ enum Section {
 #[derive(Copy, Clone)]
 enum Action {
     Run(Operation),
+    /// Include or leave out the voice language at this position in a new install.
+    ToggleInstallVoice(usize),
+    ToggleInstallFull,
     Folder,
     Shortcut,
     Play,
@@ -183,6 +188,22 @@ fn check_result(report: &Report) -> String {
     }
 }
 
+/// What the player should know after an operation changed the game.
+fn applied_note(op: Operation, report: &Report) -> String {
+    match op {
+        Operation::Voice(index) => format!(
+            "{} voices are installed. Choose them in the game's language settings.",
+            backend::VOICES[index].1
+        ),
+        Operation::Install(_) => format!(
+            "Version {} is in {}. Go back to play it.",
+            report.latest_version,
+            ui::tilde(&report.game_dir)
+        ),
+        _ => format!("Every file matches version {}.", report.latest_version),
+    }
+}
+
 impl Launcher {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut note = String::new();
@@ -271,15 +292,23 @@ impl Launcher {
         cx.spawn(async move |view, cx| {
             let checked = cx
                 .background_executor()
-                .spawn(async move { backend::game_folder(&folder?) })
+                .spawn(async move {
+                    match folder {
+                        Ok(folder) => backend::GameInfo::read(&folder),
+                        Err(problem) => backend::GameInfo {
+                            problem: Some(format!("{problem:#}")),
+                            ..Default::default()
+                        },
+                    }
+                })
                 .await;
-            let known = checked.is_ok();
+            let known = checked.installed.is_some();
             let current = view.update(cx, |this, cx| {
                 let current = this.config.game_dir == dir;
                 if current {
-                    (this.game.installed, this.game.problem) = match checked {
-                        Ok(installed) => (Some(installed), None),
-                        Err(problem) => (None, Some(format!("{problem:#}"))),
+                    this.game = backend::GameInfo {
+                        latest: this.game.latest.take(),
+                        ..checked
                     };
                     cx.notify();
                 }
@@ -321,6 +350,9 @@ impl Launcher {
             Action::Runner => "Select a trusted Proton executable",
             Action::Prefix => "Choose a Proton compatibility data directory (parent of pfx)",
             Action::Xxmi => "Choose your XXMI folder (it holds Resources and the XXMI config)",
+            _ if self.page == Page::Install => {
+                "Choose an empty folder for the game, or one that already holds it"
+            }
             _ => "Choose your existing game installation",
         };
         self.selecting = true;
@@ -390,6 +422,7 @@ impl Launcher {
                                     this.note.clear();
                                     this.game.installed = None;
                                     this.game.problem = None;
+                                    this.game.install = None;
                                     this.refresh_game(cx);
                                 } else {
                                     this.note = "Selection saved.".into();
@@ -482,10 +515,10 @@ impl Launcher {
                 if self.cancellation.is_none() {
                     let _ = reply.try_send(false);
                 } else {
-                    self.headline = if op == Operation::Check {
-                        check_result(&report)
-                    } else {
-                        format!("Review {} plan", op.verb())
+                    self.headline = match op {
+                        Operation::Check => check_result(&report),
+                        Operation::Install(_) => "Ready to install".into(),
+                        _ => format!("Review {} plan", op.verb()),
                     };
                     self.note = match op {
                         Operation::Voice(index) => format!(
@@ -496,6 +529,9 @@ impl Launcher {
                         Operation::Check => "Nothing has been changed yet. Keep the game closed \
                                              while its files are replaced."
                             .into(),
+                        Operation::Install(_) => {
+                            "You can pause the download, or stop it and continue later.".into()
+                        }
                         _ => "Keep the game closed. The updater will replace changed game files."
                             .into(),
                     };
@@ -527,15 +563,7 @@ impl Launcher {
                     }
                     Ok(Outcome::Applied(r)) => {
                         self.headline = format!("{} complete", op.name());
-                        self.note = if let Operation::Voice(index) = op {
-                            format!(
-                                "{} voices are installed. Choose them in the game's language \
-                                 settings.",
-                                backend::VOICES[index].1
-                            )
-                        } else {
-                            format!("Every file matches version {}.", r.latest_version)
-                        };
+                        self.note = applied_note(op, &r);
                     }
                     Ok(Outcome::Declined(_)) => {
                         self.headline = "Nothing was changed".into();
@@ -557,6 +585,10 @@ impl Launcher {
                             Operation::Check if interrupted => "Nothing was changed.".into(),
                             Operation::Repair if interrupted => {
                                 "Run Check files again to reuse verified download data.".into()
+                            }
+                            Operation::Install(_) if interrupted => {
+                                "Anything already downloaded is kept, so you can continue later."
+                                    .into()
                             }
                             _ if interrupted => {
                                 format!("Run {} again to reuse verified download data.", op.name())
@@ -599,10 +631,7 @@ impl Launcher {
 
     fn launch(&mut self, action: Action, cx: &mut Context<Self>) {
         let config = self.config.clone();
-        let playing = matches!(action, Action::Play)
-            && (config.official_shortcut.is_none()
-                || config.proton.is_some()
-                || config.zzmi_enabled);
+        let playing = matches!(action, Action::Play) && config.plays_directly();
         if playing {
             self.page = Page::Status;
             self.headline = GAME_RUNNING.0.into();
@@ -792,6 +821,9 @@ impl Launcher {
             self.extras = launch::Extras::detect();
             self.recheck_game(cx);
         }
+        if page == Page::Install {
+            self.recheck_game(cx);
+        }
         if page == Page::Proton {
             self.rescan(cx);
         }
@@ -804,6 +836,7 @@ impl Launcher {
     fn configure_or_run(&mut self, a: Action, cx: &mut Context<Self>) {
         match a {
             Action::Run(op) => self.run(op, cx),
+            Action::ToggleInstallVoice(_) | Action::ToggleInstallFull => self.install_option(a, cx),
             Action::Folder | Action::Shortcut | Action::Runner | Action::Prefix | Action::Xxmi => {
                 self.choose(a, cx);
             }
@@ -908,6 +941,22 @@ impl Launcher {
         next.launcher.animate_artwork = !next.launcher.animate_artwork;
         self.save_settings(next, cx);
         self.load_artwork(cx);
+    }
+
+    fn install_option(&mut self, a: Action, cx: &mut Context<Self>) {
+        let mut next = self.config.clone();
+        let new = &mut next.new_install;
+        match a {
+            Action::ToggleInstallVoice(index) => new.voices[index] = !new.voices[index],
+            _ => new.full = !new.full,
+        }
+        if new.voices.contains(&true) {
+            self.note.clear();
+            self.save_settings(next, cx);
+        } else {
+            self.note = "The game needs at least one voice language.".into();
+            cx.notify();
+        }
     }
 
     fn game_option(&mut self, a: Action, cx: &mut Context<Self>) {
