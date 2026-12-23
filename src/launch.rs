@@ -62,8 +62,7 @@ impl Settings {
         )
     }
 
-    /// What XXMI should apply when it starts the game for ZZMI. Direct3D 12 is left out:
-    /// ZZMI's injected `d3d11.dll` only works when the game runs on Direct3D 11.
+    /// What XXMI should apply when it starts the game for ZZMI.
     pub fn xxmi_options(&self) -> xxmi::Options {
         xxmi::Options {
             shader_cache: self.shader_cache,

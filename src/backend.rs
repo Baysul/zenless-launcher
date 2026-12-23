@@ -27,7 +27,8 @@ pub struct Settings {
     pub zzmi_enabled: bool,
     /// 3dmigoto keeps compiled shaders in `ZZMI/ShaderCache`, removing loading stalls.
     pub shader_cache: bool,
-    /// Start the game with Direct3D 12 (`-force-d3d12`). ZZMI only works with Direct3D 11.
+    /// Start the game with Direct3D 12 (`-force-d3d12`). XXMI only works with Direct3D 11, so
+    /// this and `zzmi_enabled` are never both on.
     pub dx12: bool,
     pub launch_args: Vec<String>,
     pub environment: std::collections::BTreeMap<String, String>,
@@ -82,7 +83,12 @@ impl Settings {
     pub fn load() -> Result<Self> {
         let p = settings_path()?;
         match fs::read(p) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let mut settings: Self = serde_json::from_slice(&bytes)?;
+                // Older versions allowed both and then started the game without Direct3D 12.
+                settings.dx12 &= !settings.zzmi_enabled;
+                Ok(settings)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }

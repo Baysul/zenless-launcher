@@ -913,15 +913,56 @@ impl Launcher {
         ))
     }
 
-    /// How the game is started: Direct3D 12, launch arguments and environment variables.
+    /// The DirectX 12 switch, which asks before it disables XXMI.
+    fn dx12_option(&self, cx: &mut Context<Self>) -> Div {
+        let option = setting_switch(
+            "dx12",
+            "DirectX 12",
+            "XXMI only works with DirectX 11. Turning this on disables XXMI, so your ZZMI mods \
+             will not load.",
+            self.config.dx12,
+            Action::ToggleDx12,
+            cx,
+        );
+        if !self.confirm_dx12 {
+            return option;
+        }
+        option.child(
+            row()
+                .mt(r(0.4))
+                .gap(r(0.6))
+                .px(r(0.8))
+                .py(r(0.6))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(ALERT))
+                .bg(rgba(0x291f_2bf7))
+                .child(icon!("circle-alert", 1.12).text_color(rgb(ALERT)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(r(0.88))
+                        .child("XXMI is on. Disable it and use DirectX 12?"),
+                )
+                .child(
+                    pill("dx12-confirm", "Disable XXMI", Action::ConfirmDx12, cx)
+                        .bg(rgb(ALERT))
+                        .text_color(rgb(INK))
+                        .child("Disable XXMI"),
+                )
+                .child(
+                    pill("dx12-cancel", "Keep XXMI", Action::KeepXxmi, cx)
+                        .border_1()
+                        .border_color(rgb(EDGE))
+                        .child("Keep XXMI"),
+                ),
+        )
+    }
+
+    /// How the game is started: optional features, launch arguments and environment variables.
     fn game_options(&self, cx: &mut Context<Self>) -> Div {
         let config = &self.config;
-        let dx12_detail = if config.dx12 && config.zzmi_enabled {
-            "ZZMI only works with Direct3D 11, so the game starts without Direct3D 12 \
-             while ZZMI is on."
-        } else {
-            "Starts the game with -force-d3d12, which Proton runs through VKD3D-Proton."
-        };
         let args = column()
             .gap(r(0.36))
             .child("Launch arguments")
@@ -981,14 +1022,7 @@ impl Launcher {
             });
         column()
             .gap(r(1.02))
-            .child(setting_switch(
-                "dx12",
-                "DirectX 12",
-                dx12_detail,
-                config.dx12,
-                Action::ToggleDx12,
-                cx,
-            ))
+            .child(self.dx12_option(cx))
             .child(args)
             .child(env)
     }
@@ -1043,7 +1077,8 @@ impl Launcher {
             )
             .child(label(
                 "Play starts Zenless through XXMI with your ZZMI mods. Turning ZZMI on sets \
-                 up XXMI and ZZMI for you; both keep themselves updated.",
+                 up XXMI and ZZMI for you; both keep themselves updated. It also turns off \
+                 DirectX 12, which XXMI does not support.",
             ))
             .child(setting_switch(
                 "shader-cache",

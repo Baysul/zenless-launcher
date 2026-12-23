@@ -75,7 +75,10 @@ enum Action {
     UseXxmi(usize),
     ToggleZzmi,
     ToggleShaderCache,
+    /// Turn DirectX 12 on or off, asking first when that would disable XXMI.
     ToggleDx12,
+    ConfirmDx12,
+    KeepXxmi,
     ToggleAnimation,
     ToggleAutoUpdate,
     CheckLauncher,
@@ -104,6 +107,7 @@ enum Action {
 }
 gpui::actions!(zenless_launcher, [TabNext, TabPrevious]);
 
+#[expect(clippy::struct_excessive_bools, reason = "independent UI states")]
 struct Launcher {
     focus: gpui::FocusHandle,
     /// Where the left button went down on empty space, until the window starts to move.
@@ -137,6 +141,8 @@ struct Launcher {
     job: Option<manage::Job>,
     /// A build awaiting confirmation before it is deleted.
     confirm_remove: Option<PathBuf>,
+    /// DirectX 12 is awaiting confirmation, because it disables XXMI.
+    confirm_dx12: bool,
     /// XXMI folders found on this computer.
     xxmi_found: Vec<PathBuf>,
     /// The chosen XXMI folder's state, or why it cannot be used.
@@ -230,6 +236,7 @@ impl Launcher {
             loading: HashSet::new(),
             job: None,
             confirm_remove: None,
+            confirm_dx12: false,
             xxmi_found: Vec::new(),
             xxmi_status: None,
             args_input,
@@ -769,6 +776,7 @@ impl Launcher {
         };
         self.note.clear();
         self.report = None;
+        self.confirm_dx12 = false;
         if page == Page::General {
             self.recheck_game(cx);
         }
@@ -790,6 +798,7 @@ impl Launcher {
             Action::Page(page) => self.open_page(page, cx),
             Action::Section(section) => {
                 self.section = section;
+                self.confirm_dx12 = false;
                 self.note.clear();
                 cx.notify();
             }
@@ -843,6 +852,8 @@ impl Launcher {
             Action::ToggleZzmi => {
                 let mut next = self.config.clone();
                 next.zzmi_enabled = !next.zzmi_enabled;
+                // XXMI only works with Direct3D 11.
+                next.dx12 &= !next.zzmi_enabled;
                 if let Err(err) = next.save() {
                     self.page = Page::Zzmi;
                     self.note = err.to_string();
@@ -862,6 +873,8 @@ impl Launcher {
             Action::ToggleAutoUpdate => self.toggle_auto_update(cx),
             Action::ToggleShaderCache
             | Action::ToggleDx12
+            | Action::ConfirmDx12
+            | Action::KeepXxmi
             | Action::AddEnv
             | Action::RemoveEnv(_) => self.game_option(a, cx),
             Action::UseXxmi(index) => {
@@ -890,10 +903,25 @@ impl Launcher {
                 self.save_settings(next, cx);
                 self.apply_xxmi_options();
             }
+            Action::ToggleDx12 if self.config.zzmi_enabled => {
+                self.confirm_dx12 = !self.confirm_dx12;
+                cx.notify();
+            }
             Action::ToggleDx12 => {
                 let mut next = self.config.clone();
                 next.dx12 = !next.dx12;
                 self.save_settings(next, cx);
+            }
+            Action::ConfirmDx12 => {
+                self.confirm_dx12 = false;
+                let mut next = self.config.clone();
+                next.dx12 = true;
+                next.zzmi_enabled = false;
+                self.save_settings(next, cx);
+            }
+            Action::KeepXxmi => {
+                self.confirm_dx12 = false;
+                cx.notify();
             }
             Action::AddEnv => self.add_env(cx),
             Action::RemoveEnv(index) => {
