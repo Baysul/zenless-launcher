@@ -611,6 +611,7 @@ impl Launcher {
                     cx,
                 )
                 .size(r(1.9))
+                .tooltip(|_, cx| cx.new(|_| Tooltip("Launcher settings")).into())
                 .child(icon!("sliders-horizontal", 1.)),
             );
         }
@@ -1859,6 +1860,28 @@ fn back(cx: &mut Context<Launcher>) -> Stateful<Div> {
         .p_2()
         .child(icon!("arrow-left", 1.2))
         .child("Back")
+}
+
+/// The name of an icon-only button, shown while the pointer rests on it.
+struct Tooltip(&'static str);
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // The gap keeps the label below the pointer, clear of the button it names.
+        div().pt(r(1.1)).child(
+            div()
+                .px(r(0.6))
+                .py(r(0.3))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(EDGE))
+                .bg(rgb(INK))
+                .font_family("Inter")
+                .text_size(r(0.82))
+                .text_color(rgb(LIGHT))
+                .child(self.0),
+        )
+    }
 }
 
 /// Invisible space around the window. `KWin` can leave a thin strip of a moving window's outer edge
