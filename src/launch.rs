@@ -212,6 +212,13 @@ impl Settings {
     pub fn run_game(&self, command: &mut Command, say: &dyn Fn(umu::Stage)) -> Result<()> {
         let compat = self.compat_dir()?;
         fs::create_dir_all(&compat)?;
+        if self.zzmi_enabled {
+            // XXMI writes the game's graphics settings here before starting it, and fails if
+            // the folder is missing. The game itself only creates it on its first start.
+            let settings = "ZenlessZoneZero_Data/Persistent/LocalStorage";
+            fs::create_dir_all(self.game_path()?.join(settings))
+                .context("Could not prepare the game's settings folder")?;
+        }
         let system = compat.join("pfx/drive_c/windows/system32");
         let compiler = system.join("d3dcompiler_47.dll");
         let backup = compiler.with_extension("dll.zenless-wine");
