@@ -13,6 +13,7 @@ mod transfer;
 mod ui;
 mod umu;
 mod xxmi;
+use anyhow::Context as _;
 use backend::{Cancellation, Event, Operation, Outcome, Report, Settings};
 use gpui::{
     App, Bounds, Context, PathPromptOptions, QuitMode, TitlebarOptions, Window, WindowBounds,
@@ -247,20 +248,23 @@ impl Launcher {
         launcher
     }
 
-    /// Read the installed version and voices, then ask which version is current.
+    /// Verify the game folder and read its version and voices, then ask which version is current.
     fn refresh_game(&mut self, cx: &mut Context<Self>) {
         let dir = self.config.game_dir.clone();
+        let folder = self.config.game_path();
         cx.spawn(async move |view, cx| {
-            let local = dir.clone();
-            let installed = cx
+            let checked = cx
                 .background_executor()
-                .spawn(async move { backend::installation(local).ok() })
+                .spawn(async move { backend::game_folder(&folder?) })
                 .await;
-            let known = installed.is_some();
+            let known = checked.is_ok();
             let current = view.update(cx, |this, cx| {
                 let current = this.config.game_dir == dir;
                 if current {
-                    this.game.installed = installed;
+                    (this.game.installed, this.game.problem) = match checked {
+                        Ok(installed) => (Some(installed), None),
+                        Err(problem) => (None, Some(format!("{problem:#}"))),
+                    };
                     cx.notify();
                 }
                 current
@@ -281,6 +285,13 @@ impl Launcher {
             }
         })
         .detach();
+    }
+
+    /// Look again at a folder that could not be used, in case it has been fixed.
+    fn recheck_game(&mut self, cx: &mut Context<Self>) {
+        if self.game.problem.is_some() {
+            self.refresh_game(cx);
+        }
     }
 
     fn free(&self) -> bool {
@@ -332,6 +343,9 @@ impl Launcher {
                                 path = xxmi::root_of(&path);
                                 xxmi::inspect(&path).map(|_| ())
                             }
+                            // Any folder can be saved, so it can be filled or fixed later. The
+                            // Game folder card says what is wrong with it.
+                            Action::Folder => Ok(()),
                             _ => paths::ensure_dir(&path),
                         };
                         if let Err(err) = valid {
@@ -357,9 +371,13 @@ impl Launcher {
                                 if matches!(action, Action::Folder) {
                                     this.report = None;
                                     this.headline = "Ready to check".into();
+                                    this.note.clear();
+                                    this.game.installed = None;
+                                    this.game.problem = None;
                                     this.refresh_game(cx);
+                                } else {
+                                    this.note = "Selection saved.".into();
                                 }
-                                this.note = "Selection saved.".into();
                             }
                             Err(e) => this.note = format!("Could not save settings: {e}"),
                         }
@@ -594,6 +612,9 @@ impl Launcher {
                         cmd
                     }
                     Action::Play if playing => {
+                        // Before XXMI is told to use this folder.
+                        backend::game_folder(&config.game_path()?)
+                            .context("Choose the game folder in launcher settings")?;
                         if config.zzmi_enabled
                             && let Some(root) = config.xxmi_root()
                         {
@@ -748,6 +769,9 @@ impl Launcher {
         };
         self.note.clear();
         self.report = None;
+        if page == Page::General {
+            self.recheck_game(cx);
+        }
         if page == Page::Proton {
             self.rescan(cx);
         }
@@ -958,7 +982,7 @@ impl Drop for Launcher {
     }
 }
 
-// Validate user selections without creating or probing a game installation.
+// Validate selected files and folders. The game folder is checked after it is saved instead.
 mod paths {
     use std::path::Path;
     pub fn ensure_file(path: &Path) -> anyhow::Result<()> {
@@ -1034,8 +1058,13 @@ fn open_main_window(cx: &mut App) {
     cx.open_window(options, |window, cx| {
         let view = cx.new(Launcher::new);
         view.update(cx, |_, cx| {
-            cx.observe_window_activation(window, Launcher::update_playback)
-                .detach();
+            cx.observe_window_activation(window, |this, w, cx| {
+                this.update_playback(w, cx);
+                if w.is_window_active() {
+                    this.recheck_game(cx);
+                }
+            })
+            .detach();
             cx.observe_window_visibility(window, |this, _, w, cx| this.update_playback(w, cx))
                 .detach();
         });

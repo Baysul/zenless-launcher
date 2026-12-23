@@ -726,13 +726,18 @@ impl Launcher {
         let pane = column().gap(r(0.9));
         match self.section {
             Section::Game => pane
-                .child(panel().child(picker(
-                    "Game folder",
-                    config.game_dir.as_deref(),
-                    "~/Games/Zenless",
-                    Action::Folder,
-                    cx,
-                )))
+                .child(
+                    panel()
+                        .gap(r(0.5))
+                        .child(picker(
+                            "Game folder",
+                            config.game_dir.as_deref(),
+                            "~/Games/Zenless",
+                            Action::Folder,
+                            cx,
+                        ))
+                        .children(self.game_folder_state()),
+                )
                 .child(self.voice_packs(cx)),
             Section::Launch => pane
                 .child(
@@ -783,10 +788,47 @@ impl Launcher {
         }
     }
 
+    /// Whether the chosen folder holds the game. Nothing until it has been checked.
+    fn game_folder_state(&self) -> Option<Div> {
+        let line = row().justify_start().gap(r(0.4));
+        if let Some(problem) = &self.game.problem {
+            return Some(
+                column()
+                    .gap(r(0.3))
+                    .child(
+                        line.child(icon!("circle-alert", 0.95).text_color(rgb(ALERT)))
+                            .child(
+                                small(problem.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(rgb(ALERT)),
+                            ),
+                    )
+                    .child(small(
+                        "You can keep this folder and fix it later. Play works once it holds \
+                         the game.",
+                    )),
+            );
+        }
+        let installed = self.game.installed.as_ref()?;
+        let found = installed.version.as_ref().map_or_else(
+            || "Found the game. Its version is unknown.".into(),
+            |version| format!("Found version {version}."),
+        );
+        Some(
+            line.child(icon!("check", 0.95).text_color(rgb(YELLOW)))
+                .child(small(found)),
+        )
+    }
+
     fn voice_packs(&self, cx: &mut Context<Self>) -> Div {
         let section = panel().gap(r(0.55)).child(heading("Voice packs"));
         let Some(installed) = &self.game.installed else {
-            return section.child(small("Choose the game folder to see its voice packs."));
+            return section.child(small(if self.game.problem.is_some() {
+                "Voice packs appear here once the game folder holds the game."
+            } else {
+                "Choose the game folder to see its voice packs."
+            }));
         };
         let mut list = column();
         for (index, (code, name)) in backend::VOICES.iter().enumerate() {

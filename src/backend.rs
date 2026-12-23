@@ -1,5 +1,5 @@
 //! The UI calls the updater library on one dedicated worker. No subprocess output is parsed.
-//! No GUI startup, file chooser or test in this project inspects the real game directory.
+//! No test in this project inspects the real game directory.
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Sender;
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,8 @@ pub fn voice_name(code: &str) -> &str {
 #[derive(Clone, Debug, Default)]
 pub struct GameInfo {
     pub installed: Option<Installation>,
+    /// Why the game folder cannot be used, if it cannot.
+    pub problem: Option<String>,
     pub latest: Option<String>,
 }
 
@@ -138,6 +140,24 @@ impl GameInfo {
         let installed = self.installed.as_ref().and_then(|i| i.version.as_ref());
         installed.is_some() && self.latest.is_some() && installed != self.latest.as_ref()
     }
+}
+
+/// Confirm that `dir` holds the Global release of the game, without checking every file.
+pub fn game_folder(dir: &Path) -> Result<Installation> {
+    ensure!(
+        dir.is_absolute() && dir.is_dir(),
+        "The folder {} does not exist.",
+        dir.display()
+    );
+    ensure!(
+        dir.join("ZenlessZoneZero.exe").is_file(),
+        "This is not a Zenless Zone Zero folder. It has no ZenlessZoneZero.exe."
+    );
+    ensure!(
+        dir.join("ZenlessZoneZero_Data").is_dir(),
+        "This copy of the game is incomplete. It has no ZenlessZoneZero_Data folder."
+    );
+    installation(Some(dir.to_owned()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
