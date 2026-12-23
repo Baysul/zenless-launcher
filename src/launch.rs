@@ -17,6 +17,30 @@ fn home() -> Result<PathBuf> {
 /// Unity's switch for Direct3D 12, which Zenless supports.
 pub const DX12_FLAG: &str = "-force-d3d12";
 
+/// Optional programs that change how the game runs, when they are installed.
+#[derive(Clone, Copy, Debug)]
+pub struct Extras {
+    pub game_performance: bool,
+    pub mangohud: bool,
+}
+
+impl Extras {
+    pub fn detect() -> Self {
+        Self {
+            game_performance: game_performance().is_some(),
+            mangohud: proton::find_in_path("mangohud").is_some(),
+        }
+    }
+}
+
+/// `game-performance` from `CachyOS`. It refuses to run anything without one of these profile tools.
+fn game_performance() -> Option<PathBuf> {
+    ["powerprofilesctl", "tlpctl"]
+        .iter()
+        .any(|tool| proton::find_in_path(tool).is_some())
+        .then(|| proton::find_in_path("game-performance"))?
+}
+
 fn steam_dir() -> Result<PathBuf> {
     proton::steam_dir().context("Cannot find a Steam installation directory")
 }
@@ -84,6 +108,18 @@ impl Settings {
         self.xxmi.as_deref().map(xxmi::root_of)
     }
 
+    /// `program`, run through `game-performance` when that is on and installed.
+    fn boosted(&self, program: &Path) -> Command {
+        match game_performance().filter(|_| self.game_performance) {
+            Some(wrapper) => {
+                let mut command = Command::new(wrapper);
+                command.arg(program);
+                command
+            }
+            None => Command::new(program),
+        }
+    }
+
     /// Waits until every program in the Proton prefix has exited. XXMI quits a few seconds
     /// after starting the game, and games may outlive the process Proton waited for.
     fn wait_command(&self) -> Option<Command> {
@@ -92,7 +128,8 @@ impl Settings {
             .iter()
             .map(|p| tool.join(p))
             .find(|p| p.is_file())?;
-        let mut command = Command::new(wineserver);
+        // Boosted as well, because XXMI's launch ends long before the game does.
+        let mut command = self.boosted(&wineserver);
         command
             .arg("-w")
             .env("WINEPREFIX", self.compat_dir().ok()?.join("pfx"));
@@ -142,7 +179,11 @@ impl Settings {
             "Executable not found: {}",
             target.display()
         );
-        let mut command = self.umu_command(umu)?;
+        let mut command = self.umu_command(self.boosted(umu))?;
+        if self.mangohud {
+            // Turns on MangoHud's Vulkan layer, which draws over DXVK and VKD3D-Proton.
+            command.env("MANGOHUD", "1");
+        }
         command
             .current_dir(target.parent().context("Missing program folder")?)
             .arg(&target);
@@ -186,14 +227,14 @@ impl Settings {
         Ok(())
     }
 
-    fn umu_command(&self, umu: &Path) -> Result<Command> {
+    /// Tell `command`, which runs umu, about the chosen Proton build and prefix.
+    fn umu_command(&self, mut command: Command) -> Result<Command> {
         let runner = self.chosen_runner()?;
         let compat = self.compat_dir()?;
         ensure!(
             compat.is_absolute(),
             "Select an absolute Proton compatibility directory."
         );
-        let mut command = Command::new(umu);
         command
             .envs(umu::DEFAULTS)
             .envs(&self.environment)
@@ -208,7 +249,12 @@ impl Settings {
 
     /// Run with the game's own Microsoft shader compiler in the Proton prefix, because Wine's
     /// can crash while loading. It stays until the game exits, even if XXMI exits first.
-    pub fn run_game(&self, command: &mut Command, say: &dyn Fn(umu::Stage)) -> Result<()> {
+    pub fn run_game(
+        &self,
+        command: &mut Command,
+        umu: &Path,
+        say: &dyn Fn(umu::Stage),
+    ) -> Result<()> {
         let compat = self.compat_dir()?;
         fs::create_dir_all(&compat)?;
         if self.zzmi_enabled {
@@ -228,7 +274,7 @@ impl Settings {
         let game = self.game_path()?;
         if !compat.join("pfx/system.reg").is_file() {
             // Ask Proton to initialise a new prefix before examining its Wine DLLs.
-            let mut create = self.umu_command(Path::new(command.get_program()))?;
+            let mut create = self.umu_command(Command::new(umu))?;
             create.env("PROTON_VERB", "getcompatpath").arg(&game);
             umu::run(&mut create, say).context("Could not initialise the Proton prefix")?;
         }
@@ -329,6 +375,7 @@ mod tests {
             proton: Some(env::current_exe().unwrap()),
             prefix: Some(dir.clone()),
             launch_args: vec!["one argument".into()],
+            game_performance: false,
             ..Settings::default()
         };
         let umu = Path::new("/usr/bin/umu-run");

@@ -963,6 +963,17 @@ impl Launcher {
     /// How the game is started: optional features, launch arguments and environment variables.
     fn game_options(&self, cx: &mut Context<Self>) -> Div {
         let config = &self.config;
+        let performance_detail = if self.extras.game_performance {
+            "Uses CachyOS' game-performance to switch to the performance power profile while \
+             you play."
+        } else {
+            "Has no effect, because CachyOS' game-performance is not installed."
+        };
+        let mangohud_detail = if self.extras.mangohud {
+            "Shows frame rate, temperatures and load over the game."
+        } else {
+            "Has no effect, because MangoHud is not installed."
+        };
         let args = column()
             .gap(r(0.36))
             .child("Launch arguments")
@@ -1023,6 +1034,22 @@ impl Launcher {
         column()
             .gap(r(1.02))
             .child(self.dx12_option(cx))
+            .child(setting_switch(
+                "game-performance",
+                "Performance mode",
+                performance_detail,
+                config.game_performance,
+                Action::ToggleGamePerformance,
+                cx,
+            ))
+            .child(setting_switch(
+                "mangohud",
+                "MangoHud",
+                mangohud_detail,
+                config.mangohud,
+                Action::ToggleMangoHud,
+                cx,
+            ))
             .child(args)
             .child(env)
     }

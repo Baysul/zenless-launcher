@@ -79,6 +79,8 @@ enum Action {
     ToggleDx12,
     ConfirmDx12,
     KeepXxmi,
+    ToggleGamePerformance,
+    ToggleMangoHud,
     ToggleAnimation,
     ToggleAutoUpdate,
     CheckLauncher,
@@ -143,6 +145,7 @@ struct Launcher {
     confirm_remove: Option<PathBuf>,
     /// DirectX 12 is awaiting confirmation, because it disables XXMI.
     confirm_dx12: bool,
+    extras: launch::Extras,
     /// XXMI folders found on this computer.
     xxmi_found: Vec<PathBuf>,
     /// The chosen XXMI folder's state, or why it cannot be used.
@@ -237,6 +240,7 @@ impl Launcher {
             job: None,
             confirm_remove: None,
             confirm_dx12: false,
+            extras: launch::Extras::detect(),
             xxmi_found: Vec::new(),
             xxmi_status: None,
             args_input,
@@ -630,7 +634,7 @@ impl Launcher {
                         }
                         let umu = umu::ensure(&say)?;
                         let mut cmd = config.play_command(&umu)?;
-                        return config.run_game(&mut cmd, &say);
+                        return config.run_game(&mut cmd, &umu, &say);
                     }
                     _ => config.shortcut_command()?,
                 };
@@ -778,6 +782,7 @@ impl Launcher {
         self.report = None;
         self.confirm_dx12 = false;
         if page == Page::General {
+            self.extras = launch::Extras::detect();
             self.recheck_game(cx);
         }
         if page == Page::Proton {
@@ -875,6 +880,8 @@ impl Launcher {
             | Action::ToggleDx12
             | Action::ConfirmDx12
             | Action::KeepXxmi
+            | Action::ToggleGamePerformance
+            | Action::ToggleMangoHud
             | Action::AddEnv
             | Action::RemoveEnv(_) => self.game_option(a, cx),
             Action::UseXxmi(index) => {
@@ -922,6 +929,16 @@ impl Launcher {
             Action::KeepXxmi => {
                 self.confirm_dx12 = false;
                 cx.notify();
+            }
+            Action::ToggleGamePerformance => {
+                let mut next = self.config.clone();
+                next.game_performance = !next.game_performance;
+                self.save_settings(next, cx);
+            }
+            Action::ToggleMangoHud => {
+                let mut next = self.config.clone();
+                next.mangohud = !next.mangohud;
+                self.save_settings(next, cx);
             }
             Action::AddEnv => self.add_env(cx),
             Action::RemoveEnv(index) => {

@@ -17,6 +17,10 @@ use zenless_updater::{Mode, Options, Progress};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent user preferences"
+)]
 pub struct Settings {
     pub game_dir: Option<PathBuf>,
     pub official_shortcut: Option<PathBuf>,
@@ -30,6 +34,9 @@ pub struct Settings {
     /// Start the game with Direct3D 12 (`-force-d3d12`). XXMI only works with Direct3D 11, so
     /// this and `zzmi_enabled` are never both on.
     pub dx12: bool,
+    /// Run the game through `game-performance` from `CachyOS` when it is installed.
+    pub game_performance: bool,
+    pub mangohud: bool,
     pub launch_args: Vec<String>,
     pub environment: std::collections::BTreeMap<String, String>,
     pub launcher: LauncherSettings,
@@ -63,6 +70,8 @@ impl Default for Settings {
             zzmi_enabled: false,
             shader_cache: true,
             dx12: false,
+            game_performance: true,
+            mangohud: false,
             launch_args: Vec::new(),
             environment: std::collections::BTreeMap::new(),
             launcher: LauncherSettings::default(),
