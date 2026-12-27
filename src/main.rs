@@ -93,6 +93,8 @@ enum Action {
     ToggleAutoUpdate,
     CheckLauncher,
     InstallLauncher,
+    /// Open the release page of an available launcher version.
+    LauncherPage,
     /// Add the variable typed in the environment field.
     AddEnv,
     /// Remove the environment variable at this position (in name order).
@@ -915,6 +917,7 @@ impl Launcher {
             Action::ToggleAnimation => self.toggle_animation(cx),
             Action::CheckLauncher => self.check_launcher(cx),
             Action::InstallLauncher => self.install_launcher(cx),
+            Action::LauncherPage => self.open_launcher_page(cx),
             Action::ToggleAutoUpdate => self.toggle_auto_update(cx),
             Action::ToggleShaderCache
             | Action::ToggleDx12

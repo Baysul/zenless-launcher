@@ -1,6 +1,7 @@
-# Pushing a v* tag builds a signed, self-updating launcher and publishes it as a GitHub
-# release. Running launchers install it from there. A manual run builds and signs the
-# same files and keeps them as a workflow artifact.
+# Pushing a v* tag builds the launcher as an AppImage, a .deb, an .rpm and a bare executable,
+# and publishes them as a GitHub release. The AppImage and the executable are signed, and
+# running copies install them from there. A manual run builds and signs the same files and
+# keeps them as a workflow artifact.
 #
 # Needs the repository secret ZENLESS_SIGNING_KEY: the Ed25519 private key (PEM) whose
 # public key is built into every released launcher. Always sign with the same key.
@@ -41,18 +42,18 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME" || {
             echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
-      - name: Install GPUI build dependencies
+      - name: Install build and packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends jq pkg-config liblzma-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libfontconfig-dev libfreetype-dev libvulkan-dev
+            libfontconfig-dev libfreetype-dev libvulkan-dev patchelf squashfs-tools
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           rust-src-dir: zenless-launcher
           cache-workspaces: zenless-launcher
           rustflags: ''
-      - name: Build and sign
+      - name: Build, package and sign
         working-directory: zenless-launcher
         env:
           SIGNING_KEY: ${{ secrets.ZENLESS_SIGNING_KEY }}

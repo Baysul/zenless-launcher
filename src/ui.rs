@@ -638,12 +638,15 @@ impl Launcher {
                 s.bg(rgb(INK)).px(r(0.55)).py(r(0.22)).gap(r(0.85))
             });
         if home && self.free() {
-            if let self_update::State::Installed(version) = &self.update {
-                tools = tools.child(
-                    small(format!("Reopen for v{version}"))
-                        .px_2()
-                        .text_color(rgb(YELLOW)),
-                );
+            let update = match &self.update {
+                self_update::State::Installed(version) => Some(format!("Reopen for v{version}")),
+                self_update::State::Available(release) if self_update::packaged() => {
+                    Some(format!("v{} is available", release.version))
+                }
+                _ => None,
+            };
+            if let Some(text) = update {
+                tools = tools.child(small(text).px_2().text_color(rgb(YELLOW)));
             }
             tools = tools.child(
                 button(
@@ -1002,6 +1005,13 @@ impl Launcher {
                 "Up to date.".into(),
                 Some(("Check now", Action::CheckLauncher)),
             ),
+            State::Available(release) if self_update::packaged() => (
+                format!(
+                    "Version {} is available. Download and install the new package.",
+                    release.version
+                ),
+                Some(("Download", Action::LauncherPage)),
+            ),
             State::Available(release) => (
                 format!("Version {} is available.", release.version),
                 Some(("Install", Action::InstallLauncher)),
@@ -1030,10 +1040,25 @@ impl Launcher {
                 }),
             );
         }
+        let (label, detail) = if self_update::packaged() {
+            (
+                "Check for launcher updates automatically",
+                "Look for a new version at startup.",
+            )
+        } else {
+            (
+                "Update launcher automatically",
+                "Install signed releases at startup. Changes take effect the next time you open \
+                 the launcher.",
+            )
+        };
         section.child(setting_switch(
-            "auto-update", "Update launcher automatically",
-            "Install signed releases at startup. Changes take effect the next time you open the launcher.",
-            self.config.launcher.auto_update, Action::ToggleAutoUpdate, cx,
+            "auto-update",
+            label,
+            detail,
+            self.config.launcher.auto_update,
+            Action::ToggleAutoUpdate,
+            cx,
         ))
     }
 

@@ -1,11 +1,12 @@
 //! The launcher's icon and applications-menu entry. Wayland compositors find a window's
 //! icon through the desktop entry named after its app ID, so portable copies install one
 //! for the current user and keep it pointing at wherever the launcher now lives.
+use crate::self_update;
 use anyhow::{Context as _, Result, ensure};
 use std::{
     env, fs,
     io::Write as _,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -13,6 +14,8 @@ use std::{
 pub const APP_ID: &str = "zenless-launcher";
 /// Marks entries this launcher wrote, so one made by a package or by hand is left alone.
 const MANAGED: &str = "X-Zenless-Launcher-Managed=true";
+/// The entry that the packages and the `AppImage` contain.
+const ENTRY: &str = include_str!("../packaging/zenless-launcher.desktop");
 const SVG: &[u8] = include_bytes!("../assets/icon/zenless-launcher.svg");
 const PNGS: [(u32, &[u8]); 7] = [
     (16, include_bytes!("../assets/icon/zenless-launcher-16.png")),
@@ -46,7 +49,7 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
 /// folder, for launchers owned by someone else (such as a system package), or when the
 /// user's entry was not written by this launcher.
 pub fn register() -> Result<bool> {
-    let exe = env::current_exe()?;
+    let exe = self_update::launcher_file()?;
     if !portable(&exe)? {
         return Ok(false);
     }
@@ -79,9 +82,7 @@ pub fn register() -> Result<bool> {
 }
 
 fn portable(exe: &Path) -> Result<bool> {
-    let owner = fs::metadata(exe)?.uid();
-    let user = rustix::process::geteuid();
-    if user.is_root() || owner != user.as_raw() {
+    if !self_update::user_owned(exe)? {
         return Ok(false);
     }
     // Cargo marks its target folders; `target/release/zenless-launcher` sits two levels in.
@@ -101,21 +102,11 @@ fn data_home() -> Result<PathBuf> {
 }
 
 fn desktop_entry(exe: &Path) -> Result<String> {
-    Ok(format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=Zenless Launcher\n\
-         GenericName=Game Launcher\n\
-         Comment=Install, update and play Zenless Zone Zero with Proton\n\
-         Exec={}\n\
-         Icon={APP_ID}\n\
-         Terminal=false\n\
-         Categories=Game;\n\
-         StartupNotify=true\n\
-         StartupWMClass={APP_ID}\n\
-         {MANAGED}\n",
-        exec_arg(exe)?
-    ))
+    let entry = ENTRY.replace(
+        &format!("Exec={APP_ID}\n"),
+        &format!("Exec={}\n", exec_arg(exe)?),
+    );
+    Ok(format!("{entry}{MANAGED}\n"))
 }
 
 /// Quote a path as one `Exec` argument: the Exec quoting rules first, then the string

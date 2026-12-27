@@ -1,6 +1,6 @@
-//! Signed updates for portable launcher builds, published as GitHub Releases. The
+//! Signed updates for `AppImages` and bare executables, published as GitHub Releases. The
 //! repository and trust key are part of the binary, never taken from settings or
-//! from anything downloaded.
+//! from anything downloaded. Copies installed by a package only hear about new versions.
 use crate::{Launcher, catalog};
 use anyhow::{Context as _, Result, ensure};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
@@ -12,6 +12,8 @@ use std::{
     env, fs,
     io::{Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -22,6 +24,7 @@ const REPO: &str = match option_env!("ZENLESS_UPDATE_REPO") {
 };
 const KEY: Option<&str> = option_env!("ZENLESS_UPDATE_KEY");
 const TARGET: &str = "x86_64-unknown-linux-gnu";
+const APPIMAGE_TARGET: &str = "x86_64.AppImage";
 const MAX_SIZE: u64 = 256 << 20;
 
 pub fn configured() -> bool {
@@ -30,6 +33,35 @@ pub fn configured() -> bool {
         target_arch = "x86_64",
         target_env = "gnu"
     )) && KEY.is_some()
+}
+
+/// The `AppImage` this launcher was started from. Programs started by another `AppImage`
+/// inherit its variables, so they only count when this executable is inside that image.
+fn appimage() -> Option<PathBuf> {
+    let image = PathBuf::from(env::var_os("APPIMAGE")?);
+    let mount = fs::canonicalize(env::var_os("APPDIR")?).ok()?;
+    (image.is_absolute() && env::current_exe().ok()?.starts_with(mount)).then_some(image)
+}
+
+/// The file people start the launcher with: its `AppImage`, or else the executable.
+pub fn launcher_file() -> Result<PathBuf> {
+    appimage().map_or_else(|| Ok(env::current_exe()?), Ok)
+}
+
+pub fn user_owned(file: &Path) -> Result<bool> {
+    let user = rustix::process::geteuid();
+    Ok(!user.is_root() && fs::metadata(file)?.uid() == user.as_raw())
+}
+
+/// Whether this copy came from a system package, which has to be updated as one. Decided
+/// once, because an update replaces the running file.
+pub fn packaged() -> bool {
+    static PACKAGED: LazyLock<bool> = LazyLock::new(|| {
+        launcher_file()
+            .and_then(|file| user_owned(&file))
+            .is_ok_and(|owned| !owned)
+    });
+    *PACKAGED
 }
 
 #[derive(Deserialize)]
@@ -94,6 +126,7 @@ fn url(tag: &str, name: &str) -> String {
 }
 
 fn check() -> Result<Option<Release>> {
+    let target = appimage().map_or(TARGET, |_| APPIMAGE_TARGET);
     let tag = latest_tag()?;
     let client = catalog::client(Duration::from_secs(20))?;
     let fetch = |name: &str, limit: u64| -> Result<Vec<u8>> {
@@ -107,7 +140,7 @@ fn check() -> Result<Option<Release>> {
         ensure!(bytes.len() as u64 <= limit, "Oversized release metadata");
         Ok(bytes)
     };
-    let name = format!("zenless-launcher-{TARGET}.json");
+    let name = format!("zenless-launcher-{target}.json");
     let manifest = fetch(&name, 4096)
         .with_context(|| format!("Release {tag} has no launcher build for this computer."))?;
     let sig =
@@ -119,7 +152,7 @@ fn check() -> Result<Option<Release>> {
     let release: Release = serde_json::from_slice(&manifest)?;
     let version = Version::parse(&release.version)?;
     ensure!(
-        release.target == TARGET
+        release.target == target
             && tag == format!("v{}", release.version)
             && version.pre.is_empty()
             && version.build.is_empty()
@@ -131,9 +164,15 @@ fn check() -> Result<Option<Release>> {
 }
 
 fn install(release: &Release) -> Result<()> {
-    let exe = env::current_exe()?;
+    let exe = launcher_file()?;
     let dir = exe.parent().context("Missing launcher directory")?;
-    let running = fs::File::open("/proc/self/exe")?;
+    // An AppImage's own executable is inside the image, so open the image itself.
+    let running = match appimage() {
+        Some(image) => {
+            fs::File::open(image).context("The launcher moved. Reopen it before updating.")?
+        }
+        None => fs::File::open("/proc/self/exe")?,
+    };
     let original = running.metadata()?;
     let uid = rustix::process::geteuid();
     ensure!(
@@ -146,7 +185,7 @@ fn install(release: &Release) -> Result<()> {
         .context("Another launcher is updating.")?;
     let mut tmp =
         tempfile::NamedTempFile::new_in(dir).context("The launcher folder is not writable.")?;
-    let name = format!("zenless-launcher-{}-{TARGET}", release.version);
+    let name = format!("zenless-launcher-{}-{}", release.version, release.target);
     let mut response = catalog::client(Duration::from_secs(180))?
         .get(url(&format!("v{}", release.version), &name))
         .send()?
@@ -227,8 +266,18 @@ impl Launcher {
         .detach();
     }
 
+    /// Show the available release on GitHub, which has the packages.
+    pub fn open_launcher_page(&self, cx: &mut Context<Self>) {
+        if let State::Available(release) = &self.update {
+            cx.open_url(&format!(
+                "https://github.com/{REPO}/releases/tag/v{}",
+                release.version
+            ));
+        }
+    }
+
     pub fn install_launcher(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.update, State::Available(_)) {
+        if packaged() || !matches!(self.update, State::Available(_)) {
             return;
         }
         let State::Available(release) = std::mem::replace(&mut self.update, State::Installing)

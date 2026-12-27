@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zenless Launcher
+GenericName=Game Launcher
+Comment=Install, update and play Zenless Zone Zero with Proton
+Exec=zenless-launcher
+Icon=zenless-launcher
+Terminal=false
+Categories=Game;
+StartupNotify=true
+StartupWMClass=zenless-launcher

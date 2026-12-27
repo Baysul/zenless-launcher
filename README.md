@@ -9,14 +9,30 @@ An unofficial Linux launcher for Zenless Zone Zero (Global).
 
 ## Install
 
-Download the `zenless-launcher-…-x86_64-unknown-linux-gnu` file from the [latest release](https://github.com/Baysul/zenless-launcher/releases/latest), then make it executable and run it:
+Download one of these from the [latest release](https://github.com/Baysul/zenless-launcher/releases/latest). They need Ubuntu 24.04, Debian 13, Fedora 40 or anything newer.
+
+**AppImage**, for any distribution. It adds itself to your applications menu and keeps itself up to date. Make it executable and run it:
 
 ```sh
-chmod +x zenless-launcher-*-linux-gnu
-./zenless-launcher-*-linux-gnu
+chmod +x zenless-launcher-*.AppImage
+./zenless-launcher-*.AppImage
 ```
 
-It adds itself to your applications menu and keeps itself up to date.
+**.deb**, for Debian, Ubuntu and Linux Mint:
+
+```sh
+sudo apt install ./zenless-launcher_*_amd64.deb
+```
+
+**.rpm**, for Fedora:
+
+```sh
+sudo dnf install ./zenless-launcher-*.x86_64.rpm
+```
+
+The launcher tells you when there is a new .deb or .rpm to install.
+
+The `x86_64-unknown-linux-gnu` file is the launcher on its own, which also keeps itself up to date. The `.json` and `.sig` files are for the updater.
 
 The game runs through [umu](https://github.com/Open-Wine-Components/umu-launcher), as in Lutris. The launcher downloads umu if you don't have it. The first time you play, umu may also download the Steam runtime (about 175 MB).
 
@@ -43,7 +59,7 @@ cd zenless-launcher
 cargo run --release
 ```
 
-To publish a release, raise the version in `Cargo.toml` and push a matching tag, such as `v0.2.0`. Setup notes are in the [release workflow](.github/workflows/release.yml).
+To publish a release, raise the version in `Cargo.toml` and push a matching tag, such as `v0.2.0`. GitHub then builds and uploads every format. Setup notes are in the [release workflow](.github/workflows/release.yml).
 
 ## License
 

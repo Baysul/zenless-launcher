@@ -1,0 +1,77 @@
+# The .deb and .rpm packages. scripts/package-release.sh sets VERSION and BIN.
+name: zenless-launcher
+arch: amd64
+version: ${VERSION}
+section: games
+maintainer: Baysul <Baysul@users.noreply.github.com>
+homepage: https://github.com/Baysul/zenless-launcher
+license: MIT
+description: |
+  Unofficial launcher for Zenless Zone Zero
+  Install, update and play Zenless Zone Zero with Proton.
+
+contents:
+  - src: ${BIN}
+    dst: /usr/bin/zenless-launcher
+    expand: true
+    file_info:
+      mode: 0755
+  - src: packaging/zenless-launcher.desktop
+    dst: /usr/share/applications/zenless-launcher.desktop
+  - src: assets/icon/zenless-launcher.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/zenless-launcher.svg
+  - src: assets/icon/zenless-launcher-16.png
+    dst: /usr/share/icons/hicolor/16x16/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-32.png
+    dst: /usr/share/icons/hicolor/32x32/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-64.png
+    dst: /usr/share/icons/hicolor/64x64/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-128.png
+    dst: /usr/share/icons/hicolor/128x128/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/zenless-launcher.png
+  - src: assets/icon/zenless-launcher-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/zenless-launcher.png
+  - src: assets/icons/LICENSE-LUCIDE
+    dst: /usr/share/doc/zenless-launcher/LICENSE-LUCIDE
+
+# The launcher opens folders with gio and runs umu with python3. The Vulkan and Wayland
+# libraries are loaded at run time, so they do not show up in the executable's own list.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgcc-s1
+      - liblzma5
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - libglib2.0-bin
+      - python3
+    recommends:
+      - mesa-vulkan-drivers
+      - ffmpeg
+  # Library and file names instead of package names, which differ between Fedora and openSUSE.
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.39)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - liblzma.so.5()(64bit)
+      - libxcb.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libvulkan.so.1()(64bit)
+      - /usr/bin/gio
+      - /usr/bin/python3
+    recommends:
+      - /usr/bin/ffmpeg
+
+deb:
+  compression: zstd
+rpm:
+  compression: zstd
