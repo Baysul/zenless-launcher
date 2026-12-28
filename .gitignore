@@ -1,2 +1,14 @@
 /target/
 mockups/
+
+# Local agent instructions and settings
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+.agents/
+.claude/
+.codex/
+.cursor/
+
+# Leftover patches
+*.patch
